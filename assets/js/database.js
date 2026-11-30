@@ -536,6 +536,95 @@ var DB = {
     this._pushDelete('biz_products', id);
   },
 
+  // ── Stock locations (Store, Warehouse 1, …) ───────────────────────────────
+  // settings.locations = [{id, name}]; the first one is the main location (the Store).
+  // A product's `qty` is always its TOTAL. `product.locQty` holds only the other locations;
+  // the main location has whatever is left (qty − others). So screens that only change
+  // `qty` (product form, quotations, offline sales) keep changing the main location.
+  getLocations: function() {
+    var l = this.getSettings().locations;
+    return Array.isArray(l) && l.length ? l : [{ id: 'main', name: 'Store' }];
+  },
+  hasLocations: function() { return this.getLocations().length > 1; },
+  mainLocationId: function() { return this.getLocations()[0].id; },
+  locationName: function(id) {
+    var l = this.getLocations().find(function(x){ return x.id === id; });
+    return l ? l.name : (id ? id : this.getLocations()[0].name);
+  },
+  _isMain: function(locId) { return !locId || locId === this.mainLocationId(); },
+  // Stock of one product at every location: { locId: qty }
+  locQty: function(p) {
+    var self = this, out = {}, others = 0, lq = (p && p.locQty) || {};
+    var locs = this.getLocations();
+    locs.forEach(function(l, i) {
+      if (i === 0) return;
+      var n = parseFloat(lq[l.id]) || 0; out[l.id] = n; others += n;
+    });
+    out[locs[0].id] = (parseFloat(p && p.qty) || 0) - others;
+    return out;
+  },
+  stockAt: function(p, locId) {
+    var m = this.locQty(p); return m[this._isMain(locId) ? this.mainLocationId() : locId] || 0;
+  },
+  // Add (delta > 0) or remove (delta < 0) stock at one location, never below 0 there.
+  // `mv` = extra fields for the stock movement record (type, note, refId…); null = record none.
+  // `extra` = other product fields to save at the same time (e.g. a new cost price).
+  // Returns the quantity actually applied.
+  changeStock: function(productId, locId, delta, mv, extra) {
+    var p = this.getProducts().find(function(x){ return x.id === productId; });
+    if (!p) return 0;
+    var isMain = this._isMain(locId), loc = isMain ? this.mainLocationId() : locId;
+    var total = parseFloat(p.qty) || 0;
+    var lq = Object.assign({}, p.locQty || {});
+    var before = this.stockAt(p, loc);
+    var after = Math.max(0, before + (parseFloat(delta) || 0));
+    var applied = after - before;
+    if (!isMain) lq[loc] = after;
+    var upd = Object.assign({}, extra || {}, { qty: total + applied });
+    if (!isMain || p.locQty) upd.locQty = lq;
+    this.updateProduct(productId, upd);
+    if (mv !== null && applied !== 0) {
+      this.addStockMovement(Object.assign({
+        id: Utils.uid('MV'), productId: productId, productName: p.name, type: 'adjustment',
+        qty: applied, qtyBefore: total, qtyAfter: total + applied,
+        location: loc, locationName: this.locationName(loc), locBefore: before, locAfter: after,
+        date: Utils.today(), createdBy: (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '',
+        createdAt: new Date().toISOString(),
+      }, mv || {}));
+    }
+    return applied;
+  },
+  // Move stock between two locations; the total doesn't change. Returns an error text or ''.
+  transferStock: function(productId, fromId, toId, qty, note, refId) {
+    var p = this.getProducts().find(function(x){ return x.id === productId; });
+    var n = parseFloat(qty) || 0;
+    if (!p) return 'Product not found';
+    if (n <= 0) return 'Enter a quantity more than 0';
+    var main = this.mainLocationId();
+    fromId = fromId || main; toId = toId || main;
+    if (fromId === toId) return 'Choose two different locations';
+    var have = this.stockAt(p, fromId);
+    if (have < n) return p.name + ': only ' + Utils.num(have) + ' in ' + this.locationName(fromId);
+    var lq = Object.assign({}, p.locQty || {});
+    var toBefore = this.stockAt(p, toId);
+    if (fromId !== main) lq[fromId] = have - n;
+    if (toId !== main) lq[toId] = toBefore + n;
+    this.updateProduct(productId, { locQty: lq });
+    var total = parseFloat(p.qty) || 0, ref = refId || Utils.uid('TR');
+    var by = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    var now = new Date().toISOString(), today = Utils.today();
+    var label = this.locationName(fromId) + ' → ' + this.locationName(toId);
+    this.addStockMovement({ id: ref + '-OUT-' + productId, productId: productId, productName: p.name, type: 'transfer',
+      qty: -n, qtyBefore: total, qtyAfter: total, location: fromId, locationName: this.locationName(fromId),
+      locBefore: have, locAfter: have - n, refType: 'transfer', refId: ref, note: label + (note ? ' · ' + note : ''),
+      date: today, createdBy: by, createdAt: now });
+    this.addStockMovement({ id: ref + '-IN-' + productId, productId: productId, productName: p.name, type: 'transfer',
+      qty: n, qtyBefore: total, qtyAfter: total, location: toId, locationName: this.locationName(toId),
+      locBefore: toBefore, locAfter: toBefore + n, refType: 'transfer', refId: ref, note: label + (note ? ' · ' + note : ''),
+      date: today, createdBy: by, createdAt: now });
+    return '';
+  },
+
   // ── Sales ─────────────────────────────────────────────────────────────────
   getSales: function() { return this.get('sales') || []; },
   // Call a database function (e.g. record_sale). Rejects with err.network=true when offline,

@@ -817,7 +817,7 @@ var Quotations = {
     // Deduct stock
     q.items.forEach(function(item){
       var p=DB.getProducts().find(function(x){ return x.id===item.id; });
-      if(p) DB.updateProduct(item.id,{qty:Math.max(0,(p.qty||0)-(parseInt(item.qty)||0))});
+      if(p) DB.changeStock(item.id, DB.getSettings().defaultSaleLocation || null, -(parseInt(item.qty)||0), null);
     });
 
     // Update customer

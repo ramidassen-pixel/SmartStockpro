@@ -16,6 +16,7 @@ var MorePage = {
         items: [
           { icon:'credit-card', label:'Plan & Billing',   desc:'Your plan · upgrade with Mobile Money', bg:'var(--gb)', action:"Router.go('billing')", badge:'' },
           { icon:'file-text', label:'Quotations',         desc:'Create & manage client quotations', bg:'var(--inb)', action:"Router.go('quotations')", badge:'NEW' },
+          { icon:'building-store', label:'Stock Locations', desc:'Store, warehouses & transfers', bg:'var(--inb)', action:"Router.go('locations')", badge:'NEW' },
           { icon:'history', label:'Stock History',   desc:'Stock in/out & adjustments',         bg:'var(--inb)', action:"Router.go('stock')",          badge:'' },
           { icon:'alert-triangle', label:'Debt Report',    desc:'Customer outstanding balances',       bg:'var(--erb)', action:'Customers.debtReport()',      badge:'' },
           { icon:'database', label:'Data Backup',    desc:'Download & restore your data',        bg:'var(--okb)', action:'Backup._openBackupModal()',    badge:'SAFE' },
