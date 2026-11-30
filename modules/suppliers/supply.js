@@ -328,6 +328,7 @@ var Supply = {
           +'<select class="fi" id="grn-supp" onchange="Supply._onGRNSuppChange(this)">'+QuickCreate.supplierOptions(supplierId)+'</select></div>'
           +'<div class="fg"><label class="fl">Received Date</label>'
           +'<input class="fi" id="grn-date" type="date" value="'+Utils.today()+'"></div></div>'
+          +(DB.hasLocations()?'<div class="fg"><label class="fl">Received into *</label>'+Locations.select('grn-loc', DB.getSettings().defaultReceiveLocation)+'</div>':'')
           +(Supply._grnCart.length?'':
               '<div class="fg"><label class="fl">Add Product</label>'
               +'<select class="fi" id="grn-prod-sel" onchange="Supply.addToGRNCart(this)">'+QuickCreate.productOptions()+'</select></div>'
@@ -396,6 +397,7 @@ var Supply = {
     if(!Supply._grnCart.length){ Toast.show('Add at least one item','err'); return; }
     var supp=DB.getSuppliers().find(function(s){ return s.id===suppId; });
     var total=Supply._grnCart.reduce(function(a,i){ return a+i.receivedQty*i.costPrice; },0);
+    var grnLoc=(Utils.get('grn-loc')||{value:''}).value||DB.mainLocationId();
 
     var grn=DB.addGRN({
       supplier: supp?supp.name:'Unknown',
@@ -406,9 +408,10 @@ var Supply = {
       date: Utils.val('grn-date')||Utils.today(),
       deliveryRef: Utils.val('grn-ref'),
       status: 'Confirmed',
+      location: grnLoc, locationName: DB.locationName(grnLoc),
     });
 
-    // Update product stock and cost price (weighted average)
+    // Update product stock (at the location it went into) and cost price (weighted average)
     Supply._grnCart.forEach(function(item) {
       if (item.condition==='Damaged') return; // Don't add damaged to stock
       var p=DB.getProducts().find(function(x){ return x.id===item.id; });
@@ -417,7 +420,9 @@ var Supply = {
         var oldValue = (parseInt(p.qty)||0) * (parseFloat(p.cost)||0);
         var newValue = item.receivedQty * item.costPrice;
         var avgCost  = newQty>0 ? (oldValue+newValue)/newQty : item.costPrice;
-        DB.updateProduct(item.id,{ qty:newQty, cost:parseFloat(avgCost.toFixed(4)) });
+        DB.changeStock(item.id, grnLoc, item.receivedQty,
+          { type:'grn', refType:'grn', refId:grn&&grn.id, note:'Received from '+(supp?supp.name:'supplier')+(Utils.val('grn-ref')?' · '+Utils.val('grn-ref'):''), date:Utils.val('grn-date')||Utils.today() },
+          { cost:parseFloat(avgCost.toFixed(4)) });
       }
     });
 
@@ -437,6 +442,7 @@ var Supply = {
       body:'<div class="card card-body">'
           +'<div class="report-row"><span class="report-label">Supplier</span><span class="report-val">'+Utils.esc(g.supplier)+'</span></div>'
           +(g.poRef?'<div class="report-row"><span class="report-label">PO Reference</span><span class="report-val">'+g.poRef+'</span></div>':'')
+          +(g.locationName?'<div class="report-row"><span class="report-label">Received into</span><span class="report-val">'+Utils.esc(g.locationName)+'</span></div>':'')
           +(g.deliveryRef?'<div class="report-row"><span class="report-label">Delivery Note</span><span class="report-val">'+Utils.esc(g.deliveryRef)+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Total Value</span><span class="report-val gold">'+Utils.cur(g.total,cur)+'</span></div>'
           +'</div>'

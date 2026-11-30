@@ -147,8 +147,9 @@ var Products = {
           <select class="fi" id="pf-cat" onchange="Products.regenSku()">${cats.map(c=>`<option${p.category===c?' selected':''}>${c}</option>`).join('')}</select></div>
       </div>
       <div class="form-row-3">
-        <div class="fg"><label class="fl">Quantity *</label>
-          <input class="fi" id="pf-qty" type="number" value="${p.qty||0}" min="0"></div>
+        <div class="fg"><label class="fl">${DB.hasLocations() ? 'Total quantity *' : 'Quantity *'}</label>
+          <input class="fi" id="pf-qty" type="number" value="${p.qty||0}" min="0">
+          ${DB.hasLocations() && p.id ? `<div style="font-size:10.5px;color:var(--t3);margin-top:4px">${Locations.breakdown(p)} · a change here goes to ${Utils.esc(DB.getLocations()[0].name)}</div>` : ''}</div>
         <div class="fg"><label class="fl">Cost Price</label>
           <input class="fi" id="pf-cost" type="number" step="0.01" value="${p.cost||0}" min="0"></div>
         <div class="fg"><label class="fl">Selling Price *</label>
@@ -389,6 +390,12 @@ var Products = {
     const qty   = parseInt(Utils.val('pf-qty')||0);
     if (!name) { Toast.show('Product name is required','err'); return; }
     if (!price) { Toast.show('Selling price is required','err'); return; }
+    // Quantity is the total; what's in the warehouses can't be more than that
+    if (this.editId && DB.hasLocations()) {
+      const cur = DB.getProducts().find(p => p.id === this.editId);
+      const inOthers = cur ? (parseFloat(cur.qty)||0) - DB.stockAt(cur, DB.mainLocationId()) : 0;
+      if (qty < inOthers) { Toast.show('The warehouses hold '+Utils.num(inOthers)+' of this product — the total cannot be less. Use Stock › Adjust at a warehouse instead.','err'); return; }
+    }
     const data = {
       name, price, qty, sku:Utils.val('pf-sku'),
       category: Utils.get('pf-cat')?.value||'Other',

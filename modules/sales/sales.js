@@ -444,6 +444,7 @@ var Sales = {
         + '<div class="fg" style="margin:0"><label class="fl">Date</label>'
         + '<input class="fi" id="s-date" type="date" value="' + Utils.today() + '"></div>'
         + '</div>'
+        + Sales._locField()
         + '<input type="hidden" id="s-cust-id" value="">'
         + '</div>'
 
@@ -643,7 +644,8 @@ var Sales = {
       return;
     }
     matches.forEach(function(p) {
-      var qtyColor = p.qty<=0 ? '#FF4D6A' : p.qty<=(p.lowLevel||5) ? '#FFAD1F' : '#0FD47D';
+      var here = DB.stockAt(p, Sales._loc());
+      var qtyColor = here<=0 ? '#FF4D6A' : here<=(p.lowLevel||5) ? '#FFAD1F' : '#0FD47D';
       var item = document.createElement('div');
       item.style.cssText = 'padding:11px 14px;cursor:pointer;border-bottom:1px solid var(--bd)';
       item.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center">'
@@ -651,7 +653,7 @@ var Sales = {
         + '<div style="font-size:15px;font-weight:800;color:#D4A843">' + Utils.cur(p.price,cur) + '</div>'
         + '</div>'
         + '<div style="font-size:11px;color:' + qtyColor + ';margin-top:3px">'
-        + p.qty + ' in stock' + (p.sku ? ' · ' + p.sku : '') + '</div>';
+        + Sales._stockLabel(p) + (p.sku ? ' · ' + p.sku : '') + '</div>';
       item.addEventListener('click', function(){
         Sales.addToCartById(p.id);
         var s = Utils.get('s-prod-search'); if(s) s.value = '';
@@ -659,6 +661,37 @@ var Sales = {
       });
       sugg.appendChild(item);
     });
+  },
+
+  // ── Stock location the goods leave from (only shown once there are warehouses) ──
+  _locField: function() {
+    if (!DB.hasLocations()) return '';
+    var def = DB.getSettings().defaultSaleLocation || DB.mainLocationId();
+    return '<div class="fg" style="margin:12px 0 0"><label class="fl">Goods leave from</label>'
+      + '<select class="fi" id="s-loc" onchange="Sales._onLocChange()">'
+      + DB.getLocations().map(function(l){
+          return '<option value="'+Utils.esc(l.id)+'"'+(l.id===def?' selected':'')+'>'+Utils.esc(l.name)+'</option>';
+        }).join('')
+      + '</select><div style="font-size:10.5px;color:var(--t3);margin-top:4px">Stock is taken out of this location</div></div>';
+  },
+  _loc: function() {
+    var el = Utils.get('s-loc');
+    return el && el.value ? el.value : DB.mainLocationId();
+  },
+  _onLocChange: function() {
+    var s = Utils.get('s-prod-search');
+    if (s && s.value && Sales.onProdSearch) { try { Sales.onProdSearch(s.value); } catch(e){} }
+    if (Sales.cart.length) Sales.renderCart();
+  },
+  // "12 in Store · 40 in Warehouse 1" (or "52 in stock" with one location)
+  _stockLabel: function(p) {
+    if (!DB.hasLocations()) return Utils.num(p.qty) + ' in stock';
+    var m = DB.locQty(p), sel = Sales._loc();
+    var parts = DB.getLocations().map(function(l){
+      var t = Utils.num(m[l.id]||0) + ' in ' + Utils.esc(l.name);
+      return l.id === sel ? '<b>'+t+'</b>' : t;
+    });
+    return parts.join(' · ');
   },
 
   addToCartById: function(id) {
@@ -861,7 +894,9 @@ var Sales = {
       date: Utils.val('s-date')||Utils.today(), notes: Utils.val('s-notes'),
       items: this.cart.map(function(i){ return {id:i.id,name:i.name,price:i.price,cost:i.cost,qty:parseInt(i.qty)||1}; }),
       scan: scanMeta || null,
+      location: DB.hasLocations() ? Sales._loc() : null,
     };
+    var _isMainLoc = !form.location || form.location === DB.mainLocationId();
 
     // Online: the server checks stock, reduces it and fixes the invoice number in one step
     if (DB._bizId && DB._token && navigator.onLine !== false && DB.rpc) {
@@ -873,6 +908,8 @@ var Sales = {
         payment_method: method, amount_paid: _amtStr === '' ? null : (parseFloat(_amtStr)||0), notes: form.notes,
         created_by_name: (Auth.currentUser && Auth.currentUser.name) || 'Unknown',
         scan: form.scan || undefined,
+        location: _isMainLoc ? null : form.location,
+        location_name: DB.locationName(form.location),
       }}).then(function(res) {
         self._setSaving(false);
         DB.applyServerSale(res);
@@ -921,6 +958,8 @@ var Sales = {
       createdBy: (Auth.currentUser && Auth.currentUser.id) || null,
       createdByName: (Auth.currentUser && Auth.currentUser.name) || 'Unknown',
       scan: form.scan ? Object.assign({ source: 'receipt_photo' }, form.scan) : undefined,
+      location: form.location && form.location !== DB.mainLocationId() ? form.location : null,
+      locationName: DB.locationName(form.location),
     });
     if (paid>0 || status==='Paid') {
       DB.addPayment({ saleId:sale.id, customerId:form.custId||null,
@@ -928,8 +967,7 @@ var Sales = {
         note:'Initial payment', invoiceRef:sale.id });
     }
     form.items.forEach(function(item){
-      var p=DB.getProducts().find(function(x){ return x.id===item.id; });
-      if(p) DB.updateProduct(item.id,{qty:Math.max(0,(p.qty||0)-(parseInt(item.qty)||0))});
+      DB.changeStock(item.id, form.location, -(parseInt(item.qty)||0), null);
     });
     this._afterSave(sale, action, form);
   },

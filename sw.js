@@ -1,4 +1,4 @@
-﻿const CACHE = 'ssp-v6.38';
+﻿const CACHE = 'ssp-v6.39';
 const ASSETS = [
   './',
   'index.html',
@@ -49,6 +49,7 @@ const ASSETS = [
   'modules/support/support.js',
   'modules/settings/backup.js',
   'modules/products/stock.js',
+  'modules/products/locations.js',
   'assets/js/install.js',
   'assets/js/boot.js',
   'pwa/manifest.json',

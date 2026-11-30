@@ -11,8 +11,10 @@ var Stock = {
     var cur       = settings.currency || '$';
 
     // Summary stats
-    var totalIn  = movements.filter(function(m){ return m.qty > 0; }).reduce(function(a,m){ return a+m.qty; },0);
-    var totalOut = movements.filter(function(m){ return m.qty < 0; }).reduce(function(a,m){ return a+Math.abs(m.qty); },0);
+    // Transfers only move stock between locations; they are not stock in or out
+    var realMv   = movements.filter(function(m){ return m.type !== 'transfer'; });
+    var totalIn  = realMv.filter(function(m){ return m.qty > 0; }).reduce(function(a,m){ return a+m.qty; },0);
+    var totalOut = realMv.filter(function(m){ return m.qty < 0; }).reduce(function(a,m){ return a+Math.abs(m.qty); },0);
     var lowStock = prods.filter(function(p){ return p.status!=='inactive' && p.qty<=(p.lowLevel||5); });
     var outStock = prods.filter(function(p){ return p.status!=='inactive' && p.qty<=0; });
 
@@ -70,13 +72,13 @@ var Stock = {
                 var bg    = isIn ? 'var(--okb)' : 'var(--erb)';
                 var typeLabel = {
                   'sale':'Sale','grn':'Purchase/GRN','adjustment':'Manual Adjust',
-                  'return':'Return','damage':'Damage/Loss',
+                  'return':'Return','damage':'Damage/Loss','transfer':'Transfer','count':'Stock count',
                 }[mv.type] || mv.type;
                 return '<div class="list-item">'
                   + '<div class="list-icon" style="background:'+bg+';font-size:16px">'+icon+'</div>'
                   + '<div class="list-info">'
                   + '<div class="list-name">'+Utils.esc(mv.productName||'')+'</div>'
-                  + '<div class="list-meta">'+typeLabel+(mv.customer?' · '+Utils.esc(mv.customer):'')+(mv.note?' · '+Utils.esc(mv.note):'')+'</div>'
+                  + '<div class="list-meta">'+typeLabel+(mv.locationName && DB.hasLocations()?' · 📍 '+Utils.esc(mv.locationName):'')+(mv.customer?' · '+Utils.esc(mv.customer):'')+(mv.note?' · '+Utils.esc(mv.note):'')+'</div>'
                   + '<div class="list-meta" style="font-size:10px;color:var(--t3)">'+Utils.date(mv.date)+(mv.refId?' · Ref: '+mv.refId.slice(-8):'')+'</div>'
                   + '</div>'
                   + '<div class="list-right">'
@@ -102,6 +104,7 @@ var Stock = {
       body:
         '<div class="fg"><label class="fl">Product *</label>'
         + '<select class="fi" id="adj-prod">'+opts+'</select></div>'
+        + (DB.hasLocations() ? '<div class="fg"><label class="fl">Location *</label>'+Locations.select('adj-loc')+'</div>' : '')
         + '<div class="form-row">'
         + '<div class="fg"><label class="fl">Type *</label>'
         + '<select class="fi" id="adj-type">'
@@ -133,6 +136,7 @@ var Stock = {
       body:
         '<div class="fg"><label class="fl">Product</label>'
         + '<select class="fi" id="adj-prod">'+opts+'</select></div>'
+        + (DB.hasLocations() ? '<div class="fg"><label class="fl">Location *</label>'+Locations.select('adj-loc')+'</div>' : '')
         + '<div class="form-row">'
         + '<div class="fg"><label class="fl">Type</label>'
         + '<select class="fi" id="adj-type">'
@@ -170,27 +174,11 @@ var Stock = {
     var idx   = prods.findIndex(function(p){ return p.id===prodId; });
     if (idx < 0) { Toast.show('Product not found','err'); return; }
 
-    var oldQty = parseInt(prods[idx].qty)||0;
-    var newQty = Math.max(0, oldQty + qty);
-    // updateProduct also uploads the change (DB.set only saved it on this device)
-    DB.updateProduct(prodId, { qty: newQty });
-
-    // Record movement
-    var mv = {
-      id:          Utils.uid('MV'),
-      productId:   prodId,
-      productName: prods[idx].name,
-      type:        type,
-      qty:         qty,
-      qtyBefore:   oldQty,
-      qtyAfter:    newQty,
-      refType:     'manual',
-      date:        date,
-      note:        note || type,
-      createdBy:   (Auth.currentUser||{}).name || '',
-      createdAt:   new Date().toISOString(),
-    };
-    if (DB.addStockMovement) DB.addStockMovement(mv);
+    var loc    = (Utils.get('adj-loc')||{value:''}).value || DB.mainLocationId();
+    var oldQty = parseFloat(prods[idx].qty)||0;
+    // changeStock also uploads the change and records the movement
+    DB.changeStock(prodId, loc, qty, { type: type, refType: 'manual', date: date, note: note || type });
+    var newQty = parseFloat((DB.getProducts().find(function(p){ return p.id===prodId; })||{}).qty)||0;
 
     Toast.show(prods[idx].name + ': ' + oldQty + ' → ' + newQty + ' ✓', 'ok');
     Modal.close();

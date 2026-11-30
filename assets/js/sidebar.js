@@ -8,6 +8,7 @@ var Sidebar = {
       ['products',   'package',            'Products'],
       ['customers',  'users',              'Customers'],
       ['stock',      'history',            'Stock history'],
+      ['locations',  'building-store',     'Locations'],
     ]},
     { label: 'Business', items: [
       ['quotations', 'file-text',          'Quotations'],
