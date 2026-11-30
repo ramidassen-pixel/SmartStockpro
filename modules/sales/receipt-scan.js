@@ -51,8 +51,9 @@ var ReceiptScan = {
   },
 
   // ── Use the phone's camera from a computer ─────────────────────────────────
-  // The computer shows a QR code holding a one-time link. The phone (signed in to the same business) opens it,
-  // takes the photo and stores it at receipts/<business>/PH-<code>.jpg. The computer watches for that file,
+  // The computer shows a QR code holding a one-time link. The phone opens scan.html (no app, no sign-in),
+  // which trades the code for a one-time upload ticket, or (if no ticket could be made) the app itself,
+  // signed in to the same business. Either way the photo is stored at receipts/<business>/PH-<code>.jpg. The computer watches for that file,
   // then reads it like any other scan; the same file is kept as the sale's receipt photo.
   _phone: null,
   phoneStart: function() {
@@ -62,27 +63,65 @@ var ReceiptScan = {
     if (!biz || !/^[A-Za-z0-9_\-]+$/.test(biz)) { Toast.show('Please sign in again', 'err'); return; }
     var rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
     var code = Array.prototype.map.call(rnd, function(b) { return (b % 36).toString(36); }).join('');
-    var link = this._phoneBase() + '#ps=' + code + '~' + biz;
     var ph = this._phone = { code: code, path: biz + '/PH-' + code + '.jpg', started: Date.now() };
+    var self = this;
+    this._panel('<div style="display:flex;align-items:center;gap:10px;padding:14px;background:var(--bg3);border-radius:var(--r12);font-size:13px;color:var(--t2)">'
+      + '<div style="width:14px;height:14px;border:2px solid var(--bd2);border-top-color:var(--g);border-radius:50%;animation:spin 1s linear infinite"></div>Preparing the code…</div>'
+      + '<style>@keyframes spin{to{transform:rotate(360deg)}}</style>');
+    // A one-time ticket lets the phone send the photo with no app and no sign-in.
+    // If that can't be made, the code opens the app on the phone instead (sign-in needed).
+    this._phoneTicket(ph).then(function(ok) { return ok; }, function() { return false; }).then(function(ok) {
+      if (self._phone !== ph) return;
+      ph.easy = ok;
+      ph.link = ok ? self._phoneBase().replace(/[^\/]*$/, '') + 'scan.html#c=' + code
+                   : self._phoneBase() + '#ps=' + code + '~' + biz;
+      self._phoneShow(ph);
+      setTimeout(function() { self._phonePoll(ph); }, 3000);
+    });
+  },
+  _phoneTicket: function(ph) {
+    var biz = DB._bizId, headers;
+    return AI._authHeaders().then(function(h) {
+      headers = h;
+      if (h.Authorization === 'Bearer ' + SUPABASE_ANON) throw new Error('signed out');
+      return fetch(SUPABASE_URL + '/storage/v1/object/upload/sign/receipts/' + ph.path, {
+        method: 'POST', headers: { apikey: h.apikey, Authorization: h.Authorization, 'Content-Type': 'application/json' }, body: '{}',
+      });
+    }).then(function(res) {
+      if (!res.ok) throw new Error('sign ' + res.status);
+      return res.json();
+    }).then(function(j) {
+      var t = /[?&]token=([^&]+)/.exec((j && (j.url || j.signedURL || j.signedUrl)) || '');
+      if (!t) throw new Error('no token');
+      return fetch(SUPABASE_URL + '/rest/v1/phone_scan_tickets', {
+        method: 'POST',
+        headers: { apikey: headers.apikey, Authorization: headers.Authorization, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+        body: JSON.stringify({ code: ph.code, business_id: biz, path: ph.path, token: decodeURIComponent(t[1]) }),
+      });
+    }).then(function(res) { return !!res.ok; });
+  },
+  _phoneShow: function(ph) {
     var qr = '';
-    try { qr = QR.svg(link, 200); } catch (e) { qr = ''; }
+    try { qr = QR.svg(ph.link, 200); } catch (e) { qr = ''; }
+    var steps = ph.easy
+      ? '<li>Open the link that appears on your phone</li>'
+        + '<li><b>Allow the camera</b> when it asks — no app or sign-in needed</li>'
+        + '<li>Photograph the receipt and tap <b>Send to computer</b></li>'
+      : '<li>Open the link that appears on your phone</li>'
+        + '<li>Sign in with the same account if it asks</li>'
+        + '<li>Tap <b>Take photo</b> and photograph the receipt</li>';
     this._panel('<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:14px;background:var(--bg3);border:1.5px solid var(--g);border-radius:var(--r12)">'
       + '<div style="background:#fff;padding:6px;border-radius:10px;line-height:0;flex-shrink:0">' + qr + '</div>'
       + '<div style="flex:1;min-width:200px">'
       + '<div style="font-weight:800;color:var(--t1);font-size:15px">📱 Point your phone camera at this code</div>'
       + '<ol style="margin:8px 0 0 18px;padding:0;font-size:12.5px;color:var(--t2);line-height:1.7">'
-      + '<li>Open the link that appears on your phone</li>'
-      + '<li>Sign in with the same account if it asks</li>'
-      + '<li>Tap <b>Take photo</b> and photograph the receipt</li></ol>'
+      + steps + '</ol>'
       + '<div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--g);font-weight:700">'
       + '<div style="width:14px;height:14px;border:2px solid var(--bd2);border-top-color:var(--g);border-radius:50%;animation:spin 1s linear infinite"></div>Waiting for the photo…</div>'
       + '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">'
       + '<button type="button" class="btn-ghost btn-sm" onclick="ReceiptScan.phoneCopy()">Copy link</button>'
       + '<button type="button" class="btn-ghost btn-sm" onclick="ReceiptScan.reset()" style="color:var(--er)">Cancel</button></div>'
       + '</div></div><style>@keyframes spin{to{transform:rotate(360deg)}}</style>');
-    ph.link = link;
-    var self = this;
-    setTimeout(function() { self._phonePoll(ph); }, 3000);
   },
   // Where the phone should open the link. A copy of the app running on this computer
   // (localhost, 127.0.0.1, a home-network address, a file) cannot be reached from the phone,

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#070A12">
+<meta name="robots" content="noindex">
+<title>Receipt photo — SmartStock Pro</title>
+<!--
+  Phone camera page for "Scan receipt with phone".
+  Opened from the QR code on the computer. No app, no sign-in: the code in the link
+  is a one-time ticket (15 minutes) that allows exactly one photo to be sent to the
+  computer that showed it.
+-->
+<style>
+  :root { --bg:#070A12; --bg3:#111525; --bg5:#1D2238; --g:#D4A843; --t1:#EDEFF7; --t2:#9AA1B9; --ok:#3DD68C; --err:#FF6B6B; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: var(--t1);
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  .top { padding: calc(10px + env(safe-area-inset-top)) 16px 10px; text-align: center; background: var(--bg); }
+  .brand { font-size: 15px; font-weight: 700; }
+  .brand b { color: var(--g); }
+  .hint { font-size: 12.5px; color: var(--t2); margin-top: 2px; }
+  .stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; }
+  video, #shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #shot { display: none; }
+  .frame { position: absolute; inset: 7% 9%; border: 2px dashed rgba(212,168,67,.75); border-radius: 14px; pointer-events: none; }
+  .bar { padding: 16px 16px calc(18px + env(safe-area-inset-bottom)); background: var(--bg); display: flex; gap: 12px; align-items: center; justify-content: center; }
+  .shutter { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: var(--g); cursor: pointer; flex-shrink: 0; }
+  .shutter:active { transform: scale(.94); }
+  .btn { flex: 1; padding: 15px; border-radius: 14px; font-size: 16px; font-weight: 800; border: 0; cursor: pointer; }
+  .btn-main { background: var(--g); color: #111; }
+  .btn-ghost { background: var(--bg5); color: var(--t1); }
+  .panel { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 28px; text-align: center; background: var(--bg); }
+  .panel h2 { font-size: 20px; }
+  .panel p { color: var(--t2); font-size: 14.5px; line-height: 1.6; max-width: 360px; }
+  .big { font-size: 56px; line-height: 1; }
+  .spin { width: 34px; height: 34px; border: 3px solid var(--bg5); border-top-color: var(--g); border-radius: 50%; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand">SmartStock <b>Pro</b> · Receipt photo</div>
+    <div class="hint" id="hint">Fit the whole receipt inside the frame, in good light</div>
+  </div>
+
+  <div class="stage" id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="shot"></canvas>
+    <div class="frame" id="frame"></div>
+    <div class="panel" id="panel"><div class="spin"></div><p>Opening…</p></div>
+  </div>
+
+  <div class="bar hide" id="bar-live">
+    <button class="btn btn-ghost" id="btn-file" style="flex:0 0 auto;padding:15px 16px" title="Choose a photo">🖼️</button>
+    <button class="shutter" id="btn-snap" aria-label="Take photo"></button>
+    <div style="flex:0 0 58px"></div>
+  </div>
+  <div class="bar hide" id="bar-review">
+    <button class="btn btn-ghost" id="btn-retake">Retake</button>
+    <button class="btn btn-main" id="btn-send">Send to computer</button>
+  </div>
+  <input type="file" id="file" accept="image/*" capture="environment" class="hide">
+
+<script>
+(function () {
+  'use strict';
+  var SUPABASE_URL = 'https://ovbtqkpvhivqnnxojjwu.supabase.co';
+  var SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im92YnRxa3B2aGl2cW5ueG9qand1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEyMTQ1NDEsImV4cCI6MjA5Njc5MDU0MX0.TZ_B5NBC3uIyqMYs442umeoi3o78CCwTZW6YgHS9efw';
+  var BUCKET = 'receipts';
+  var MAX_SIDE = 1800, QUALITY = 0.82;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('video'), shot = $('shot'), panel = $('panel');
+  var ticket = null, stream = null, photo = null;
+
+  function show(html) { panel.innerHTML = html; panel.classList.remove('hide'); }
+  function hidePanel() { panel.classList.add('hide'); }
+  function bars(which) {
+    $('bar-live').classList.toggle('hide', which !== 'live');
+    $('bar-review').classList.toggle('hide', which !== 'review');
+  }
+  function stopCamera() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+  function fail(title, text) {
+    stopCamera(); bars(''); $('frame').classList.add('hide');
+    show('<div class="big">⚠️</div><h2>' + title + '</h2><p>' + text + '</p>');
+  }
+
+  // 1. The code from the QR link → the ticket for one upload
+  var m = /[#&]c=([a-z0-9]{12,40})/.exec(location.hash || '');
+  if (!m) { fail('This link is not complete', 'On the computer, tap <b>Scan receipt with phone</b> and scan the new code with this phone.'); return; }
+  var code = m[1];
+  // Keep the code out of the address bar and history once it is read
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+
+  fetch(SUPABASE_URL + '/rest/v1/rpc/phone_scan_ticket', {
+    method: 'POST',
+    headers: { apikey: SUPABASE_ANON, Authorization: 'Bearer ' + SUPABASE_ANON, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_code: code }),
+  }).then(function (r) { if (!r.ok) throw new Error('net'); return r.json(); })
+    .then(function (t) {
+      if (!t || !t.path || !t.token) { fail('This code has expired', 'Codes work for 15 minutes and for one photo. On the computer, tap <b>Scan receipt with phone</b> again and scan the new code.'); return; }
+      ticket = t;
+      startCamera();
+    })
+    .catch(function () { fail('No internet', 'Check this phone\'s connection, then scan the code again.'); });
+
+  // 2. Live camera (asks for permission). If the browser cannot, fall back to the phone's camera app.
+  function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { fallback(); return; }
+    show('<div class="spin"></div><p>Allow the camera when your phone asks.</p>');
+    navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    }).then(function (s) {
+      stream = s; video.srcObject = s;
+      var p = video.play(); if (p && p.catch) p.catch(function () {});
+      video.classList.remove('hide'); shot.style.display = 'none'; $('frame').classList.remove('hide');
+      hidePanel(); bars('live');
+    }).catch(function (err) {
+      var denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+      fallback(denied);
+    });
+  }
+  function fallback(denied) {
+    stopCamera(); bars(''); $('frame').classList.add('hide');
+    show('<div class="big">📷</div><h2>' + (denied ? 'Camera not allowed' : 'Take the photo') + '</h2>'
+      + '<p>' + (denied ? 'To use the live camera, allow Camera for this site in your browser settings and scan again. Or use the button below.' : 'Tap the button to open your camera.') + '</p>'
+      + '<button class="btn btn-main" style="flex:0 0 auto;width:100%;max-width:320px" onclick="document.getElementById(\'file\').click()">📷 Take photo</button>');
+  }
+
+  // 3. Take the photo
+  $('btn-snap').onclick = function () {
+    var w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return;
+    var k = Math.min(1, MAX_SIDE / Math.max(w, h));
+    shot.width = Math.round(w * k); shot.height = Math.round(h * k);
+    var g = shot.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, shot.width, shot.height);
+    g.drawImage(video, 0, 0, shot.width, shot.height);
+    shot.toBlob(function (b) { if (b) review(b); }, 'image/jpeg', QUALITY);
+  };
+  $('btn-file').onclick = function () { $('file').click(); };
+  $('file').onchange = function () {
+    var f = this.files && this.files[0]; this.value = '';
+    if (!f) return;
+    shrink(f).then(review, function () { fail('Could not open the photo', 'Please try again.'); });
+  };
+  function shrink(file) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, MAX_SIDE / Math.max(w, h));
+        shot.width = Math.round(w * k); shot.height = Math.round(h * k);
+        var g = shot.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, shot.width, shot.height);
+        g.drawImage(img, 0, 0, shot.width, shot.height);
+        URL.revokeObjectURL(url);
+        shot.toBlob(function (b) { b ? resolve(b) : reject(); }, 'image/jpeg', QUALITY);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(); };
+      img.src = url;
+    });
+  }
+  function review(blob) {
+    photo = blob; stopCamera();
+    video.classList.add('hide'); shot.style.display = 'block'; $('frame').classList.add('hide');
+    hidePanel(); bars('review');
+    $('hint').textContent = 'Can you read it? Then send it.';
+  }
+  $('btn-retake').onclick = function () {
+    photo = null; $('hint').textContent = 'Fit the whole receipt inside the frame, in good light';
+    startCamera();
+  };
+
+  // 4. Send it to the computer (one upload, only to this ticket's place)
+  $('btn-send').onclick = function () {
+    if (!photo || !ticket) return;
+    bars(''); show('<div class="spin"></div><p>Sending the photo…</p>');
+    fetch(SUPABASE_URL + '/storage/v1/object/upload/sign/' + BUCKET + '/' + ticket.path + '?token=' + encodeURIComponent(ticket.token), {
+      method: 'PUT',
+      headers: { apikey: SUPABASE_ANON, 'Content-Type': 'image/jpeg', 'x-upsert': 'false' },
+      body: photo,
+    }).then(function (r) {
+      if (r.ok) {
+        show('<div class="big">✅</div><h2>Sent!</h2><p>Look at your computer — the New Sale form is filling in there.<br><br>You can close this page.</p>');
+        $('hint').textContent = 'Done';
+        return;
+      }
+      if (r.status === 400 || r.status === 409) {
+        show('<div class="big">ℹ️</div><h2>Already sent</h2><p>A photo was already sent with this code. To send another, tap <b>Scan receipt with phone</b> on the computer again and scan the new code.</p>');
+        return;
+      }
+      throw new Error(r.status);
+    }).catch(function () {
+      show('<div class="big">⚠️</div><h2>Could not send</h2><p>Check this phone\'s internet connection.</p>'
+        + '<button class="btn btn-main" style="flex:0 0 auto;width:100%;max-width:320px" id="btn-again">Try again</button>');
+      $('btn-again').onclick = $('btn-send').onclick;
+    });
+  };
+})();
+</script>
+</body>
+</html>

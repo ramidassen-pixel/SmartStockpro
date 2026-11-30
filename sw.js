@@ -1,10 +1,11 @@
-﻿const CACHE = 'ssp-v6.44';
+﻿const CACHE = 'ssp-v6.45';
 const ASSETS = [
   './',
   'index.html',
   'confirm.html',
   'reset.html',
   'forgot.html',
+  'scan.html',
   'assets/css/variables.css',
   'assets/css/reset.css',
   'assets/css/layout.css',
