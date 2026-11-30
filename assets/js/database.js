@@ -94,6 +94,7 @@ var DB = {
     ['biz_stock_movements','stockMovements'],
     ['biz_monthly_statements','monthlyStatements'],
     ['biz_cash_entries','cashEntries'],
+    ['biz_shipments','shipments'],
   ],
 
   // ── Access token: refresh before it expires (Supabase tokens last ~1h) ───
@@ -480,7 +481,7 @@ var DB = {
       users: [], products: [], sales: [], customers: [], suppliers: [],
       expenses: [], employees: [], payroll: [], notifications: [],
       payments: [], allocations: [], purchaseOrders: [], grns: [],
-      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [],
+      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [], shipments: [],
       monthlyStatements: [], businesses: [], branches: [], customRoles: [],
       auditLogs: [], activityLogs: [],
     };
@@ -493,7 +494,7 @@ var DB = {
     ['users','products','sales','customers','suppliers','expenses','employees','payroll',
      'notifications','payments','allocations','purchaseOrders','grns','supplierBills',
      'quotations','employeeLoans','businesses','branches','customRoles','auditLogs','activityLogs',
-     'stockMovements','monthlyStatements','cashEntries']
+     'stockMovements','monthlyStatements','cashEntries','shipments']
       .forEach(function(k){ if (!Array.isArray(d[k])) d[k] = []; });
     if (!d.settings) d.settings = this._default().settings;
     return this._data;
@@ -873,6 +874,7 @@ var DB = {
     });
     // Money out
     this.getExpenses().forEach(function(e){
+      if (e.noCash) return;                                   // book entry only, no money moved
       add(e.date, self._acc(e, e.method || 'Cash'), -(parseFloat(e.amount) || 0), 'expense', 'Expense · ' + (e.description || e.category || ''), e.id, e.createdAt);
     });
     var emps = {}; (this.get('employees') || []).forEach(function(e){ emps[e.id] = e.name; });
@@ -893,6 +895,7 @@ var DB = {
       }
       else if (e.type === 'owner_in')  add(e.date, e.account, e.amount, 'owner', 'Owner put money in' + note, e.id, e.createdAt);
       else if (e.type === 'owner_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'owner', 'Owner took money out' + note, e.id, e.createdAt);
+      else if (e.type === 'paid_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'paid_out', (e.label || 'Paid out') + note, e.id, e.createdAt);
       else if (e.type === 'adjustment') add(e.date, e.account, e.amount, 'adjustment', 'Count adjustment' + note, e.id, e.createdAt);
     });
     out.sort(function(a, b){
@@ -915,6 +918,98 @@ var DB = {
   drawerAccount: function() {
     var a = this.getCashAccounts().find(function(x){ return x.type === 'cash'; });
     return a ? a.id : null;
+  },
+
+  // ── Shipments (containers / imports) and landed costs ─────────────────────
+  // A shipment groups received deliveries (grnIds) with the costs of bringing them in
+  // (costs: [{id, kind, payee, payeeId, amount, currency, rate, amountUsd, billId, paidFrom}]).
+  // Applying it spreads the costs over the items (by value or by quantity) and raises each
+  // product's cost price. Units already sold before applying cannot carry their share, so that
+  // share is booked as an expense (noCash: the money already left through the bill / payment).
+  getShipments: function() { return this.get('shipments') || []; },
+  getShipment: function(id) { return this.getShipments().find(function(s){ return s.id === id; }); },
+  saveShipment: function(sh) {
+    var arr = this.getShipments(), i = arr.findIndex(function(x){ return x.id === sh.id; });
+    if (!sh.id) { sh.id = Utils.uid('SHP'); sh.createdAt = new Date().toISOString(); }
+    sh.updatedAt = new Date().toISOString();
+    if (i > -1) arr[i] = sh; else arr.unshift(sh);
+    this.set('shipments', arr);
+    this._push('biz_shipments', sh.id, sh);
+    return sh;
+  },
+  deleteShipment: function(id) {
+    var self = this, sh = this.getShipment(id);
+    if (!sh || sh.status === 'applied') return false;
+    (sh.grnIds || []).forEach(function(g){ self.updateGRN(g, { shipmentId: null }); });
+    this._data.shipments = this.getShipments().filter(function(x){ return x.id !== id; }); this.save();
+    this._pushDelete('biz_shipments', id);
+    return true;
+  },
+  lrdRate: function() { return parseFloat(this.getSettings().lrdRate) || 198; },
+  // Cost lines in USD
+  shipmentCostTotal: function(sh) {
+    return Math.round((sh.costs || []).reduce(function(a, c){ return a + (parseFloat(c.amountUsd) || 0); }, 0) * 100) / 100;
+  },
+  // Deliveries a shipment can take: not in another shipment
+  freeGRNs: function(shipmentId) {
+    return this.getGRNs().filter(function(g){ return !g.shipmentId || g.shipmentId === shipmentId; });
+  },
+  // How the costs are spread: one line per product
+  shipmentAllocation: function(sh) {
+    var by = {}, order = [], grns = this.getGRNs();
+    (sh.grnIds || []).forEach(function(gid){
+      var g = grns.find(function(x){ return x.id === gid; }); if (!g) return;
+      (g.items || []).forEach(function(it){
+        if (it.condition === 'Damaged') return;
+        var q = parseFloat(it.receivedQty) || 0; if (!q) return;
+        if (!by[it.id]) { by[it.id] = { productId: it.id, name: it.name, qty: 0, value: 0 }; order.push(it.id); }
+        by[it.id].qty += q; by[it.id].value += q * (parseFloat(it.costPrice) || 0);
+      });
+    });
+    var lines = order.map(function(k){ return by[k]; });
+    var total = this.shipmentCostTotal(sh), useQty = sh.method === 'qty';
+    var base = lines.reduce(function(a, l){ return a + (useQty ? l.qty : l.value); }, 0);
+    if (!base && !useQty) { useQty = true; base = lines.reduce(function(a, l){ return a + l.qty; }, 0); }
+    var given = 0;
+    lines.forEach(function(l, i){
+      var share = base ? (useQty ? l.qty : l.value) / base : 0;
+      l.share = share;
+      l.extra = i === lines.length - 1 ? Math.round((total - given) * 100) / 100 : Math.round(total * share * 100) / 100;
+      given += l.extra;
+      l.perUnit = l.qty ? l.extra / l.qty : 0;
+      l.unitCost = l.qty ? l.value / l.qty : 0;
+      l.landedUnit = l.unitCost + l.perUnit;
+    });
+    return lines;
+  },
+  // Raise cost prices. Returns the applied lines.
+  applyShipment: function(id) {
+    var self = this, sh = this.getShipment(id);
+    if (!sh || sh.status === 'applied') return null;
+    var lines = this.shipmentAllocation(sh), soldShare = 0;
+    lines.forEach(function(l){
+      var p = self.getProducts().find(function(x){ return x.id === l.productId; });
+      if (!p) { l.soldQty = l.qty; soldShare += l.extra; l.applied = 0; return; }
+      var onHand = Math.max(0, parseFloat(p.qty) || 0), inStock = Math.min(onHand, l.qty);
+      var toStock = Math.round(l.perUnit * inStock * 100) / 100;
+      l.soldQty = l.qty - inStock; l.applied = toStock; l.oldCost = parseFloat(p.cost) || 0;
+      soldShare += l.extra - toStock;
+      if (onHand > 0 && toStock) {
+        l.newCost = parseFloat(((onHand * l.oldCost + toStock) / onHand).toFixed(4));
+        self.updateProduct(p.id, { cost: l.newCost });
+      } else l.newCost = l.oldCost;
+    });
+    soldShare = Math.round(soldShare * 100) / 100;
+    var exp = null;
+    if (soldShare > 0.004) {
+      exp = this.addExpense({ category: 'Stock Purchase', description: 'Landed cost on goods already sold · ' + (sh.ref || sh.id),
+        amount: soldShare, date: Utils.today(), noCash: true, shipmentId: sh.id });
+    }
+    sh.status = 'applied'; sh.appliedAt = new Date().toISOString(); sh.allocation = lines;
+    sh.soldShare = soldShare; sh.expenseId = exp ? exp.id : null;
+    sh.appliedBy = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    this.saveShipment(sh);
+    return lines;
   },
 
   // ── Payments (partial sale payments) ─────────────────────────────────────
