@@ -93,6 +93,7 @@ var DB = {
     ['biz_supplier_bills','supplierBills'],
     ['biz_stock_movements','stockMovements'],
     ['biz_monthly_statements','monthlyStatements'],
+    ['biz_cash_entries','cashEntries'],
   ],
 
   // ── Access token: refresh before it expires (Supabase tokens last ~1h) ───
@@ -479,7 +480,7 @@ var DB = {
       users: [], products: [], sales: [], customers: [], suppliers: [],
       expenses: [], employees: [], payroll: [], notifications: [],
       payments: [], allocations: [], purchaseOrders: [], grns: [],
-      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [],
+      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [],
       monthlyStatements: [], businesses: [], branches: [], customRoles: [],
       auditLogs: [], activityLogs: [],
     };
@@ -492,7 +493,7 @@ var DB = {
     ['users','products','sales','customers','suppliers','expenses','employees','payroll',
      'notifications','payments','allocations','purchaseOrders','grns','supplierBills',
      'quotations','employeeLoans','businesses','branches','customRoles','auditLogs','activityLogs',
-     'stockMovements','monthlyStatements']
+     'stockMovements','monthlyStatements','cashEntries']
       .forEach(function(k){ if (!Array.isArray(d[k])) d[k] = []; });
     if (!d.settings) d.settings = this._default().settings;
     return this._data;
@@ -793,6 +794,127 @@ var DB = {
     mv.id = mv.id || Utils.uid('SM');
     var arr = this.get('stockMovements') || []; arr.unshift(mv); this.set('stockMovements', arr);
     this._push('biz_stock_movements', mv.id, mv);
+  },
+
+  // ── Cash accounts (Cash drawer, Mobile Money, Bank …) ─────────────────────
+  // Balances are worked out from what is already recorded, from the start date on:
+  //   money in  = sale payments (payments + what a sale says was paid that has no payment record)
+  //   money out = expenses, payroll, supplier-bill payments
+  //   plus cashEntries: opening balances, transfers, owner money in/out, count adjustments.
+  // A record says which account with `account`; older records are matched by payment method.
+  getCashAccounts: function() {
+    var a = this.getSettings().cashAccounts;
+    return Array.isArray(a) && a.length ? a : [
+      { id: 'cash', name: 'Cash drawer', type: 'cash' },
+      { id: 'momo', name: 'Mobile Money', type: 'momo' },
+      { id: 'bank', name: 'Bank', type: 'bank' },
+    ];
+  },
+  cashStart: function() { return this.getSettings().cashStart || ''; },
+  cashReady: function() { return !!this.cashStart(); },
+  cashAccountName: function(id) {
+    var a = this.getCashAccounts().find(function(x){ return x.id === id; });
+    return a ? a.name : (id || '—');
+  },
+  // Which account a payment method goes to (null = no money moved, e.g. Credit)
+  accountForMethod: function(method) {
+    var m = String(method || 'Cash').toLowerCase(), type;
+    if (m.indexOf('credit') > -1) return null;
+    if (/mobile|momo|orange|lonestar|mtn/.test(m)) type = 'momo';
+    else if (/bank|cheque|check|card|transfer/.test(m)) type = 'bank';
+    else type = 'cash';
+    var accs = this.getCashAccounts();
+    var a = accs.find(function(x){ return x.type === type; }) || accs[0];
+    return a ? a.id : null;
+  },
+  _acc: function(rec, method) {
+    if (rec && rec.account && this.getCashAccounts().some(function(a){ return a.id === rec.account; })) return rec.account;
+    return this.accountForMethod(method);
+  },
+  getCashEntries: function() { return this.get('cashEntries') || []; },
+  addCashEntry: function(e) {
+    e.id = e.id || Utils.uid('CE');
+    e.createdAt = new Date().toISOString();
+    e.by = e.by || ((typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '');
+    var arr = this.getCashEntries(); arr.unshift(e); this.set('cashEntries', arr);
+    this._push('biz_cash_entries', e.id, e);
+    return e;
+  },
+  deleteCashEntry: function(id) {
+    this._data.cashEntries = this.getCashEntries().filter(function(x){ return x.id !== id; }); this.save();
+    this._pushDelete('biz_cash_entries', id);
+  },
+  // Every money movement since the start date: [{date, account, amount (+in / −out), kind, label, ref}]
+  cashLedger: function() {
+    var self = this, start = this.cashStart(), out = [];
+    if (!start) return out;
+    function add(date, account, amount, kind, label, ref, at) {
+      date = String(date || '').slice(0, 10);
+      amount = Math.round((parseFloat(amount) || 0) * 100) / 100;
+      if (!account || !amount || date < start) return;
+      out.push({ date: date, account: account, amount: amount, kind: kind, label: label, ref: ref || '', at: at || '' });
+    }
+    // Sales and the payments on them
+    var paysBySale = {};
+    this.getPayments().forEach(function(p){ if (p.saleId) (paysBySale[p.saleId] = paysBySale[p.saleId] || []).push(p); });
+    var saleIds = {};
+    this.getSales().forEach(function(s){
+      saleIds[s.id] = s;
+      var pays = paysBySale[s.id] || [];
+      var recorded = pays.reduce(function(a, p){ return a + (parseFloat(p.amount) || 0); }, 0);
+      var gap = (parseFloat(s.amountPaid) || 0) - recorded;   // paid at the sale with no payment record
+      if (gap > 0.005) add(s.date, self._acc(s, s.payment), gap, 'sale', 'Sale ' + (s.invoiceNo || s.id) + ' · ' + (s.customer || ''), s.id, s.createdAt);
+    });
+    this.getPayments().forEach(function(p){
+      if (p.saleId && !saleIds[p.saleId]) return;            // its invoice was deleted
+      var s = saleIds[p.saleId] || {}, inv = (s.invoiceNo || p.saleId || '') + (s.customer ? ' · ' + s.customer : '');
+      add((p.paidAt || p.date || ''), self._acc(p, p.method), p.amount, p.note === 'Initial payment' ? 'sale' : 'collection',
+        (p.note === 'Initial payment' ? 'Sale ' : 'Payment received · ') + inv, p.id, p.paidAt);
+    });
+    // Money out
+    this.getExpenses().forEach(function(e){
+      add(e.date, self._acc(e, e.method || 'Cash'), -(parseFloat(e.amount) || 0), 'expense', 'Expense · ' + (e.description || e.category || ''), e.id, e.createdAt);
+    });
+    var emps = {}; (this.get('employees') || []).forEach(function(e){ emps[e.id] = e.name; });
+    this.getPayroll().forEach(function(p){
+      p = Object.assign({ employeeName: emps[p.employeeId] }, p);
+      add(p.date || p.paidAt, self._acc(p, p.method), -(parseFloat(p.netPay || p.amount) || 0), 'salary', 'Salary · ' + (p.employeeName || p.name || ''), p.id, p.paidAt);
+    });
+    this.supplierPayments(start).forEach(function(p){
+      add(p.date, self._acc(p, p.method), -(parseFloat(p.amount) || 0), 'supplier', 'Supplier · ' + (p.supplier || '') + ' · ' + p.billId, p.billId, p.at);
+    });
+    // Entries made on the Cash Accounts page
+    this.getCashEntries().forEach(function(e){
+      var note = e.note ? ' · ' + e.note : '';
+      if (e.type === 'opening')       add(e.date, e.account, e.amount, 'opening', 'Opening balance' + note, e.id, e.createdAt);
+      else if (e.type === 'transfer') {
+        add(e.date, e.from, -(parseFloat(e.amount) || 0), 'transfer', 'To ' + self.cashAccountName(e.to) + note, e.id, e.createdAt);
+        add(e.date, e.to, e.amount, 'transfer', 'From ' + self.cashAccountName(e.from) + note, e.id, e.createdAt);
+      }
+      else if (e.type === 'owner_in')  add(e.date, e.account, e.amount, 'owner', 'Owner put money in' + note, e.id, e.createdAt);
+      else if (e.type === 'owner_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'owner', 'Owner took money out' + note, e.id, e.createdAt);
+      else if (e.type === 'adjustment') add(e.date, e.account, e.amount, 'adjustment', 'Count adjustment' + note, e.id, e.createdAt);
+    });
+    out.sort(function(a, b){
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;            // same day: in the order they were recorded
+    });
+    return out;
+  },
+  // Balance of every account at the end of `asOf` (default: today)
+  cashBalances: function(asOf) {
+    var bal = {}; this.getCashAccounts().forEach(function(a){ bal[a.id] = 0; });
+    var to = asOf || '9999-12-31';
+    this.cashLedger().forEach(function(l){
+      if (l.date > to) return;
+      bal[l.account] = Math.round(((bal[l.account] || 0) + l.amount) * 100) / 100;
+    });
+    return bal;
+  },
+  // The cash-type account the daily closing counts
+  drawerAccount: function() {
+    var a = this.getCashAccounts().find(function(x){ return x.type === 'cash'; });
+    return a ? a.id : null;
   },
 
   // ── Payments (partial sale payments) ─────────────────────────────────────

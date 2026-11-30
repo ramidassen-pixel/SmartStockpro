@@ -188,6 +188,7 @@ var ClosingReport = {
       + '</div>'
       + '<div id="recon-status" style="margin-top:10px;text-align:center;padding:12px;border-radius:var(--r12);font-size:16px;font-weight:800">Count your cash above</div>'
       + '<div id="recon-detail" style="display:none;font-size:12px;color:var(--t2);margin-top:8px;padding:8px 10px;background:var(--bg3);border-radius:var(--r8);line-height:1.7"></div>'
+      + ClosingReport._drawerBlock()
       + '</div></div>'
 
       // ── 6. CUSTOMER DEBT ──────────────────────────────────────
@@ -232,6 +233,43 @@ var ClosingReport = {
      LIVE CASH CALCULATOR — updates every keystroke
   ══════════════════════════════════════════════════════════════ */
   _netProfit: 0,
+  _counted: 0,
+
+  // Cash drawer check: what Cash Accounts says should be in the drawer vs what was counted
+  _drawerBlock: function() {
+    var acc = DB.cashReady() && DB.drawerAccount();
+    if (!acc) return '<div style="margin-top:12px;font-size:12px;color:var(--t3)">Tip: start <a href="#" onclick="Router.go(\'cash\');return false">Cash Accounts</a> to check the drawer against what it should hold.</div>';
+    return '<div style="margin-top:14px;padding-top:10px;border-top:2px solid var(--bd)">'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">'
+      + '<span style="font-size:13px;color:var(--t2)">'+Utils.esc(DB.cashAccountName(acc))+' should have</span>'
+      + '<span id="recon-drawer-exp" style="font-size:16px;font-weight:800;font-family:var(--fm)">'+Utils.cur(DB.cashBalances()[acc]||0, DB.getSettings().currency||'$')+'</span></div>'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">'
+      + '<span style="font-size:14px;font-weight:800;color:var(--t1)">Drawer difference</span>'
+      + '<span id="recon-drawer-diff" style="font-size:18px;font-weight:900;font-family:var(--fm)">—</span></div>'
+      + '<button class="btn-ghost btn-sm" id="recon-drawer-btn" style="display:none;margin-top:6px" onclick="ClosingReport.recordDrawer()">Record this difference in Cash Accounts</button>'
+      + '</div>';
+  },
+  _drawerCalc: function(counted) {
+    ClosingReport._counted = counted;
+    var el = Utils.get('recon-drawer-diff'), btn = Utils.get('recon-drawer-btn');
+    if (!el) return;
+    var acc = DB.drawerAccount(), exp = DB.cashBalances()[acc] || 0;
+    if (!counted) { el.textContent = '—'; el.style.color = ''; if (btn) btn.style.display = 'none'; return; }
+    var diff = Math.round((counted - exp) * 100) / 100;
+    el.textContent = diff === 0 ? 'Matches ✓' : (diff > 0 ? 'Over +' : 'Short −') + '$' + Math.abs(diff).toFixed(2);
+    el.style.color = Math.abs(diff) <= 0.5 ? 'var(--ok)' : diff > 0 ? 'var(--wa)' : 'var(--er)';
+    if (btn) btn.style.display = diff === 0 ? 'none' : '';
+  },
+  recordDrawer: function() {
+    var acc = DB.drawerAccount(), exp = DB.cashBalances()[acc] || 0;
+    var diff = Math.round((ClosingReport._counted - exp) * 100) / 100;
+    if (!diff) return;
+    if (!confirm('Record ' + (diff < 0 ? 'a shortage of $' : 'an overage of $') + Math.abs(diff).toFixed(2) + ' in ' + DB.cashAccountName(acc) + '? Its balance will then match your count.')) return;
+    DB.addCashEntry({ type: 'adjustment', account: acc, amount: diff, date: Utils.today(), note: 'Daily closing count' });
+    var e = Utils.get('recon-drawer-exp'); if (e) e.textContent = Utils.cur(DB.cashBalances()[acc] || 0, DB.getSettings().currency || '$');
+    ClosingReport._drawerCalc(ClosingReport._counted);
+    Toast.show('Difference recorded ✓', 'ok');
+  },
   _cur: '$',
 
   calcCash: function() {
@@ -284,6 +322,7 @@ var ClosingReport = {
     if (totalCashEl)totalCashEl.textContent= totalCashUsd > 0 ? fmt(totalCashUsd) : '—';
     if (reconCash)  reconCash.textContent  = totalCashUsd > 0 ? fmt(totalCashUsd) : '—';
     if (sumCash)    sumCash.textContent    = totalCashUsd > 0 ? fmt(totalCashUsd) : 'Count cash above';
+    ClosingReport._drawerCalc(Math.round(totalCashUsd * 100) / 100);
 
     // ── Reconciliation comparison ────────────────────────────────
     var net  = ClosingReport._netProfit;

@@ -107,7 +107,7 @@ var Backup = {
         'settings','users','products','sales','customers','suppliers',
         'expenses','employees','payroll','notifications','payments',
         'allocations','purchaseOrders','grns','supplierBills','quotations',
-        'employeeLoans','monthlyStatements','support_tickets','support_messages',
+        'employeeLoans','monthlyStatements','support_tickets','support_messages','cashEntries',
         'businesses','branches','customRoles','auditLogs','activityLogs',
       ];
 
@@ -242,7 +242,7 @@ var Backup = {
         'settings','users','products','sales','customers','suppliers',
         'expenses','employees','payroll','notifications','payments',
         'allocations','purchaseOrders','grns','supplierBills','quotations',
-        'employeeLoans','monthlyStatements','support_tickets',
+        'employeeLoans','monthlyStatements','support_tickets','cashEntries',
         'businesses','branches','customRoles','auditLogs',
       ];
 

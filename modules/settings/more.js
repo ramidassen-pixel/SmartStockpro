@@ -32,6 +32,7 @@ var MorePage = {
         label: 'Finance',
         items: [
           { icon:'report-money', label:'Finance Overview',   desc:'P&L, Cash Flow, margins',          bg:'var(--inb)', action:"Router.go('finance')" },
+          { icon:'cash',         label:'Cash Accounts',      desc:'Drawer, Mobile Money & Bank balances', bg:'var(--gb)', action:"Router.go('cash')", badge:'NEW' },
           { icon:'report-analytics', label:'Reports',            desc:'Financial performance reports',    bg:'var(--wab)', action:"Router.go('reports')" },
           { icon:'lock', label:'Daily Closing',        desc:'End of day cash count & summary',   bg:'var(--gb)',  action:"Router.go('closing')", badge:'NEW' },
           { icon:'calendar', label:'Daily Report',       desc:"Print today's daily report",       bg:'var(--gb)',  action:"Reports.switchToDaily ? Reports.switchToDaily() : null; Router.go('reports')" },
