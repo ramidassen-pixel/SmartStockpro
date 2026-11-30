@@ -19,6 +19,7 @@ var Sidebar = {
     ]},
     { label: 'Finance', items: [
       ['finance',    'report-money',       'Finance'],
+      ['cash',       'cash',               'Cash accounts'],
       ['reports',    'report-analytics',   'Reports'],
       ['closing',    'lock',               'Daily closing'],
     ]},

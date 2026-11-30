@@ -27,7 +27,7 @@ var Expenses = {
         + '<div class="list-icon" style="background:var(--erb)">💸</div>'
         + '<div class="list-info">'
         + '<div class="list-name">'+Utils.esc(e.description||e.category)+'</div>'
-        + '<div class="list-meta">'+Utils.esc(e.category)+' · '+Utils.date(e.date)+(e.recurring?' · 🔄':'')+'</div>'
+        + '<div class="list-meta">'+Utils.esc(e.category)+' · '+Utils.date(e.date)+(e.recurring?' · 🔄':'')+(e.account?' · '+Utils.esc(DB.cashAccountName(e.account)):'')+'</div>'
         + '</div>'
         + '<div class="list-right">'
         + '<div class="list-val" style="color:var(--er)">'+Utils.cur(e.amount,cur)+'</div>'
@@ -100,7 +100,9 @@ var Expenses = {
           + '<input class="fi" id="ef-date" type="date" value="'+Utils.today()+'"></div>'
           + '<div class="fg"><label class="fl">Recurring?</label>'
           + '<select class="fi" id="ef-rec"><option value="0">No</option><option value="1">Yes — Monthly</option></select></div>'
-          + '</div>',
+          + '</div>'
+          + '<div class="fg"><label class="fl">Paid from</label>'
+          + '<select class="fi" id="ef-acc">' + DB.getCashAccounts().map(function(a){ return '<option value="'+Utils.esc(a.id)+'"'+(a.id===DB.drawerAccount()?' selected':'')+'>'+Utils.esc(a.name)+'</option>'; }).join('') + '</select></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             + '<button class="btn-primary" style="flex:1" onclick="Expenses.save()">💾 Save</button>',
     });
@@ -115,6 +117,7 @@ var Expenses = {
       amount: amt,
       date: Utils.val('ef-date') || Utils.today(),
       recurring: !!parseInt(Utils.val('ef-rec')||'0'),
+      account: (Utils.get('ef-acc')||{value:''}).value || DB.drawerAccount(),
     });
     Toast.show('Expense saved ✓','ok');
     Modal.close();

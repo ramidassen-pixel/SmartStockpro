@@ -1,5 +1,5 @@
 /* === router.js === */
-var PAGES = ['dashboard','products','sales','customers','suppliers','supply','expenses','salary','finance','reports','quotations','ai','settings','more','usermgmt','closing','superadmin','support','stock','billing','locations'];
+var PAGES = ['dashboard','products','sales','customers','suppliers','supply','expenses','salary','finance','reports','quotations','ai','settings','more','usermgmt','closing','superadmin','support','stock','billing','locations','cash'];
 var BN_PAGES = ['dashboard','sales','products','customers','more'];
 
 var Router = {
@@ -58,6 +58,7 @@ var Router = {
       support:    () => Support.render(),
       stock:      () => Stock.render(),
       locations:  () => Locations.render(),
+      cash:       () => Cash.render(),
       billing:    () => Billing.render(),
       settings:  () => Settings.render(),
       more:      () => MorePage.render(),
