@@ -14,6 +14,7 @@ var Supply = {
       ['po',       '📋 Purchase Orders'],
       ['grn',      '📦 Received (GRN)'],
       ['invoices', '🧾 Supplier Bills'],
+      ['shipments','🚢 Shipments'],
       ['reorder',  '🔔 Reorder Alerts'],
     ];
     var chipHtml = '<div class="chips" style="padding:0 14px 0">'
@@ -23,7 +24,7 @@ var Supply = {
 
     pg.innerHTML = '<div class="page-header">'
       + '<div><div class="page-title">Supply</div><div class="page-sub">Procurement &amp; stock management</div></div>'
-      + '<div class="page-actions">'+(Supply.tab==='po'?'<button class="btn-primary btn-sm" onclick="Supply.openNewPO()">＋ New PO</button>':Supply.tab==='grn'?'<button class="btn-primary btn-sm" onclick="Supply.openNewGRN()">＋ Receive Stock</button>':Supply.tab==='invoices'?'<button class="btn-primary btn-sm" onclick="Supply.openNewBill()">＋ Add Bill</button>':'')
+      + '<div class="page-actions">'+(Supply.tab==='po'?'<button class="btn-primary btn-sm" onclick="Supply.openNewPO()">＋ New PO</button>':Supply.tab==='grn'?'<button class="btn-primary btn-sm" onclick="Supply.openNewGRN()">＋ Receive Stock</button>':Supply.tab==='invoices'?'<button class="btn-primary btn-sm" onclick="Supply.openNewBill()">＋ Add Bill</button>':Supply.tab==='shipments'?'<button class="btn-primary btn-sm" onclick="Shipments.openEdit()">＋ New Shipment</button>':'')
       + '</div></div>'
       + chipHtml
       + '<div id="supply-body"></div>';
@@ -41,6 +42,7 @@ var Supply = {
     else if (Supply.tab === 'grn')  Supply._renderGRNList(body);
     else if (Supply.tab === 'invoices') Supply._renderBills(body);
     else if (Supply.tab === 'reorder')  Supply._renderReorder(body);
+    else if (Supply.tab === 'shipments') Shipments.renderList(body);
   },
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -508,6 +510,7 @@ var Supply = {
           +'<div class="report-row"><span class="report-label">Supplier</span><span class="report-val">'+Utils.esc(g.supplier)+'</span></div>'
           +(g.poRef?'<div class="report-row"><span class="report-label">PO Reference</span><span class="report-val">'+g.poRef+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Supplier bill</span><span class="report-val">'+(g.billId?'<a style="color:var(--ok);cursor:pointer" onclick="Modal.close();Supply.viewBill(\''+g.billId+'\')">'+g.billId+' →</a>':'<span style="color:var(--wa)">Not billed yet</span>')+'</span></div>'
+          +(g.shipmentId?'<div class="report-row"><span class="report-label">Shipment</span><span class="report-val"><a style="color:var(--ok);cursor:pointer" onclick="Modal.close();Shipments.view(\''+g.shipmentId+'\')">'+Utils.esc((DB.getShipment(g.shipmentId)||{}).ref||g.shipmentId)+' →</a></span></div>':'')
           +(g.locationName?'<div class="report-row"><span class="report-label">Received into</span><span class="report-val">'+Utils.esc(g.locationName)+'</span></div>':'')
           +(g.deliveryRef?'<div class="report-row"><span class="report-label">Delivery Note</span><span class="report-val">'+Utils.esc(g.deliveryRef)+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Total Value</span><span class="report-val gold">'+Utils.cur(g.total,cur)+'</span></div>'
