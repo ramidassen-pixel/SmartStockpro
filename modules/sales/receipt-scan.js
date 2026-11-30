@@ -62,7 +62,7 @@ var ReceiptScan = {
     if (!biz || !/^[A-Za-z0-9_\-]+$/.test(biz)) { Toast.show('Please sign in again', 'err'); return; }
     var rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
     var code = Array.prototype.map.call(rnd, function(b) { return (b % 36).toString(36); }).join('');
-    var link = location.origin + location.pathname + '#ps=' + code + '~' + biz;
+    var link = this._phoneBase() + '#ps=' + code + '~' + biz;
     var ph = this._phone = { code: code, path: biz + '/PH-' + code + '.jpg', started: Date.now() };
     var qr = '';
     try { qr = QR.svg(link, 200); } catch (e) { qr = ''; }
@@ -83,6 +83,18 @@ var ReceiptScan = {
     ph.link = link;
     var self = this;
     setTimeout(function() { self._phonePoll(ph); }, 3000);
+  },
+  // Where the phone should open the link. A copy of the app running on this computer
+  // (localhost, 127.0.0.1, a home-network address, a file) cannot be reached from the phone,
+  // so the link goes to the live app instead: the phone and the computer meet through the
+  // business's online storage, so any address works on the computer side.
+  LIVE_URL: 'https://ramidassen-pixel.github.io/SmartStockpro/',
+  _phoneBase: function() {
+    var h = (location.hostname || '').toLowerCase();
+    var local = location.protocol === 'file:' || !h || h === 'localhost' || h === '[::1]' || h === '::1'
+      || /\.(localhost|local|test)$/.test(h)
+      || /^(127|10)\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+    return local ? this.LIVE_URL : location.origin + location.pathname;
   },
   phoneCopy: function() {
     var ph = this._phone; if (!ph) return;
