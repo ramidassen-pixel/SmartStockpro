@@ -15,6 +15,8 @@ var Reports = {
       this.renderDailyView(pg);
     } else if (this.view === 'leaderboard') {
       this.renderLeaderboardView(pg);
+    } else if (this.view === 'business') {
+      BizReports.render();
     } else {
       this.renderFinancialView(pg);
     }
@@ -265,7 +267,8 @@ var Reports = {
       + '<button class="btn-ghost" style="flex:1;font-size:12px" onclick="Reports.exportCSV()">📥 Export CSV</button>'
       + '<button class="btn-ghost" style="flex:1;font-size:12px" onclick="Reports.switchToDaily()">📅 Daily Report</button>'
       + '</div>' : '';
-    var lbHtml = '<div class="sec"><button class="btn-ghost btn-full" style="font-size:12px" onclick="Reports.switchToLeaderboard()">🏆 Staff Leaderboard</button></div>';
+    var lbHtml = '<div class="sec" style="display:flex;gap:8px"><button class="btn-primary" style="flex:1;font-size:12px" onclick="Reports.switchToBusiness()">📑 Business reports</button>'
+      + '<button class="btn-ghost" style="flex:1;font-size:12px" onclick="Reports.switchToLeaderboard()">🏆 Staff Leaderboard</button></div>';
 
     pg.innerHTML = '<div class="page-header">'
       + '<div><div class="page-title">Reports</div><div class="page-sub">Financial performance</div></div>'
@@ -699,6 +702,7 @@ var Reports = {
   switchToDaily:     function()  { this.view='daily'; this.dailyDate=this.dailyDate||Utils.today(); this.render(); },
   switchToFinancial: function()  { this.view='financial'; this.render(); },
   switchToLeaderboard: function(){ this.view='leaderboard'; this.lbPeriod=this.lbPeriod||'month'; this.render(); },
+  switchToBusiness:  function()  { this.view='business'; this.render(); },
   setLbPeriod: function(p) { this.lbPeriod=p; this.render(); },
   setDailyDate:      function(d) { this.dailyDate=d; this.render(); },
   shiftDay: function(n) {
