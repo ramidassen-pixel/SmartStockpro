@@ -877,8 +877,77 @@ var DB = {
     if (i > -1) { arr[i] = Object.assign({}, arr[i], data); this.save(); this._push('biz_supplier_bills', id, arr[i]); }
   },
   deleteSupplierBill: function(id) {
+    var b = this.getSupplierBills().find(function(x){ return x.id===id; });
+    var self = this;
+    // Its deliveries go back to "not billed"
+    if (b) (b.grnIds || []).forEach(function(g){ self.updateGRN(g, { billId: null }); });
     this._data.supplierBills = this.getSupplierBills().filter(function(x){ return x.id!==id; }); this.save();
     this._pushDelete('biz_supplier_bills', id);
+    if (b && b.supplierId) this.recalcSupplier(b.supplierId);
+  },
+
+  // ── What we owe suppliers: always worked out from their bills ─────────────
+  // A bill is for goods received (grnIds: the deliveries on it) or, with kind
+  // 'opening' / 'other', for something that isn't a delivery. Payments are kept on
+  // the bill (bill.payments), so every payment has a date and method.
+  billPaid: function(b) {
+    if (Array.isArray(b.payments)) return b.payments.reduce(function(a, p){ return a + (parseFloat(p.amount) || 0); }, 0);
+    return Math.max(0, (parseFloat(b.total) || 0) - (parseFloat(b.balance) || 0));   // bills from before payments were kept
+  },
+  // Deliveries from this supplier that no bill covers yet
+  unbilledGRNs: function(supplierId) {
+    return this.getGRNs().filter(function(g){
+      return !g.billId && g.status !== 'Cancelled' && (!supplierId || g.supplierId === supplierId);
+    });
+  },
+  // Supplier balance (and the next due date the dashboard shows) from the open bills
+  recalcSupplier: function(supplierId) {
+    var open = this.getSupplierBills().filter(function(b){ return b.supplierId === supplierId && (parseFloat(b.balance) || 0) > 0.005; });
+    var bal = Math.round(open.reduce(function(a, b){ return a + (parseFloat(b.balance) || 0); }, 0) * 100) / 100;
+    var due = open.map(function(b){ return b.dueDate; }).filter(Boolean).sort()[0] || '';
+    var s = this.getSuppliers().find(function(x){ return x.id === supplierId; });
+    if (s && ((parseFloat(s.balance) || 0) !== bal || (s.dueDate || '') !== due)) this.updateSupplier(supplierId, { balance: bal, dueDate: due });
+    return bal;
+  },
+  // New bill; for goods it covers the given deliveries and marks them billed
+  createBill: function(b) {
+    var self = this;
+    var total = Math.round((parseFloat(b.total) || 0) * 100) / 100;
+    var bill = this.addSupplierBill(Object.assign({ kind: 'goods', grnIds: [], payments: [], extraCharges: 0 }, b,
+      { total: total, balance: total, status: total > 0 ? 'Unpaid' : 'Paid' }));
+    (bill.grnIds || []).forEach(function(g){ self.updateGRN(g, { billId: bill.id }); });
+    if (bill.supplierId) this.recalcSupplier(bill.supplierId);
+    return bill;
+  },
+  // Record a payment on a bill; returns the amount actually applied
+  payBill: function(billId, amount, method, date, note) {
+    var b = this.getSupplierBills().find(function(x){ return x.id === billId; });
+    if (!b) return 0;
+    var pay = Math.min(parseFloat(amount) || 0, parseFloat(b.balance) || 0);
+    if (pay <= 0) return 0;
+    pay = Math.round(pay * 100) / 100;
+    var pays = Array.isArray(b.payments) ? b.payments.slice() : [];
+    // A bill paid before payments were kept: record that earlier amount once, undated
+    if (!Array.isArray(b.payments) && this.billPaid(b) > 0) pays.push({ id: Utils.uid('SP'), amount: this.billPaid(b), method: '', date: '', note: 'Paid before payments were recorded' });
+    pays.push({ id: Utils.uid('SP'), amount: pay, method: method || 'Cash', date: date || Utils.today(), note: note || '',
+      by: (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '', at: new Date().toISOString() });
+    var bal = Math.max(0, Math.round(((parseFloat(b.balance) || 0) - pay) * 100) / 100);
+    this.updateSupplierBill(billId, { payments: pays, balance: bal, status: bal <= 0 ? 'Paid' : 'Partial' });
+    if (b.supplierId) this.recalcSupplier(b.supplierId);
+    return pay;
+  },
+  // Everything paid to suppliers, for cash-out figures. from/to = 'YYYY-MM-DD' (optional)
+  supplierPayments: function(from, to) {
+    var out = [];
+    this.getSupplierBills().forEach(function(b){
+      var list = Array.isArray(b.payments) ? b.payments
+        : (DB.billPaid(b) > 0 ? [{ amount: DB.billPaid(b), date: b.paidDate || b.date, method: '' }] : []);
+      list.forEach(function(p){
+        if ((from && (p.date || '') < from) || (to && (p.date || '') > to)) return;
+        out.push(Object.assign({ billId: b.id, supplier: b.supplier, supplierId: b.supplierId }, p));
+      });
+    });
+    return out;
   },
 
   // ── Quotations ────────────────────────────────────────────────────────────

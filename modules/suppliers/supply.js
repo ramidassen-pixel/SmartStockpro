@@ -59,6 +59,8 @@ var Supply = {
                         .reduce(function(a,b){ return a+(parseFloat(b.balance)||0); },0);
     var openPOs      = pos.filter(function(p){ return p.status !== 'Received' && p.status !== 'Cancelled'; }).length;
     var pendingGRNs  = grns.filter(function(g){ return g.status === 'Pending'; }).length;
+    var unbilled     = DB.unbilledGRNs();
+    var unbilledVal  = unbilled.reduce(function(a,g){ return a+(parseFloat(g.total)||0); },0);
     var overdueCount = bills.filter(function(b){ return b.status!=='Paid' && b.dueDate && b.dueDate < Utils.today(); }).length;
 
     // Stock value
@@ -72,6 +74,11 @@ var Supply = {
       + '<div class="kpi-icon">💳</div><div class="kpi-label">Owed to Suppliers</div>'
       + '<div class="kpi-value">'+Utils.cur(totalOwed,cur)+'</div>'
       + '<div class="kpi-sub">'+(overdueCount>0?overdueCount+' overdue':'All current')+'</div></div>'
+
+      + '<div class="kpi" style="--kc:'+(unbilled.length?'var(--wa)':'var(--ok)')+';--kibg:'+(unbilled.length?'var(--wab)':'var(--okb)')+';cursor:pointer" onclick="Supply.setTab(\'grn\')">'
+      + '<div class="kpi-icon">📦</div><div class="kpi-label">Received, Not Billed</div>'
+      + '<div class="kpi-value">'+Utils.cur(unbilledVal,cur)+'</div>'
+      + '<div class="kpi-sub">'+(unbilled.length?unbilled.length+' deliver'+(unbilled.length!==1?'ies':'y')+' waiting for a bill':'Every delivery is billed')+'</div></div>'
 
       + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)">'
       + '<div class="kpi-icon">📋</div><div class="kpi-label">Open POs</div>'
@@ -114,7 +121,18 @@ var Supply = {
           + '</div></div>';
       }).join('');
 
+    var unbilledRows = unbilled.slice(0,5).map(function(g){
+      return '<div class="list-item" onclick="Supply.viewGRN(\''+g.id+'\')">'
+        + '<div class="list-icon" style="background:var(--wab)">📦</div>'
+        + '<div class="list-info"><div class="list-name">'+Utils.esc(g.supplier)+'</div>'
+        + '<div class="list-meta">'+g.id+' · '+Utils.date(g.date)+'</div></div>'
+        + '<div class="list-right"><div class="list-val">'+Utils.cur(g.total,cur)+'</div>'
+        + '<button class="btn-primary btn-sm" style="margin-top:4px" onclick="event.stopPropagation();Supply.openNewBill(\''+g.supplierId+'\',\''+g.id+'\')">🧾 Bill</button>'
+        + '</div></div>';
+    }).join('');
+
     el.innerHTML = kpis
+      + (unbilledRows ? '<div class="sec"><div class="sec-title">📦 Goods received, bill not recorded <span class="sec-link" onclick="Supply.setTab(\'grn\')">View All →</span></div><div class="card">'+unbilledRows+'</div></div>' : '')
       + (pos.length ? '<div class="sec"><div class="sec-title">Recent Purchase Orders <span class="sec-link" onclick="Supply.setTab(\'po\')">View All →</span></div><div class="card">'+recentPORows+'</div></div>' : '')
       + (overdueRows ? '<div class="sec"><div class="sec-title">⚠️ Overdue Bills <span class="sec-link" onclick="Supply.setTab(\'invoices\')">View All →</span></div><div class="card">'+overdueRows+'</div></div>' : '')
       + (pos.length===0&&bills.length===0 ? '<div class="sec"><div class="empty"><div class="empty-icon">🏭</div><div class="empty-title">No supply activity yet</div><div class="empty-sub">Create a Purchase Order to get started</div><div class="empty-action"><button class="btn-primary btn-sm" onclick="Supply.setTab(\'po\')">＋ New Purchase Order</button></div></div></div>' : '');
@@ -294,13 +312,18 @@ var Supply = {
         +'<div class="list-meta">'+g.id+' · '+Utils.date(g.date)+'</div>'
         +'<div class="list-meta" style="font-size:10px;color:var(--t3)">'+(g.poRef?'PO: '+g.poRef:'Manual receive')+'</div></div>'
         +'<div class="list-right"><div class="list-val">'+Utils.cur(g.total,cur)+'</div>'
-        +'<span style="font-size:9px;padding:2px 8px;border-radius:99px;background:'+sc+'18;color:'+sc+';border:1px solid '+sc+'40;font-weight:700">'+g.status+'</span>'
+        +Supply._billBadge(g)
         +'</div></div>';
     }).join('');
 
     el.innerHTML = grns.length
       ? '<div class="sec"><div class="card">'+rows+'</div></div>'
       : '<div class="sec"><div class="empty"><div class="empty-icon">📦</div><div class="empty-title">No stock received yet</div><div class="empty-sub">Record stock arrivals from suppliers here</div><div class="empty-action"><button class="btn-primary btn-sm" onclick="Supply.openNewGRN()">＋ Receive Stock</button></div></div></div>';
+  },
+
+  _billBadge: function(g) {
+    var c=g.billId?'var(--ok)':'var(--wa)';
+    return '<span style="font-size:9px;padding:2px 8px;border-radius:99px;background:'+c+'18;color:'+c+';border:1px solid '+c+'40;font-weight:700">'+(g.billId?'BILLED':'NOT BILLED')+'</span>';
   },
 
   openReceiveGRN: function(poId) {
@@ -334,7 +357,8 @@ var Supply = {
               +'<select class="fi" id="grn-prod-sel" onchange="Supply.addToGRNCart(this)">'+QuickCreate.productOptions()+'</select></div>'
           )
           +'<div id="grn-cart-wrap"></div>'
-          +'<div class="fg" style="margin-top:8px"><label class="fl">Delivery Note / Reference</label><input class="fi" id="grn-ref" placeholder="e.g. DN-1234"></div>',
+          +'<div class="fg" style="margin-top:8px"><label class="fl">Delivery Note / Reference</label><input class="fi" id="grn-ref" placeholder="e.g. DN-1234"></div>'
+          +Supply._grnBillSection(),
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             +'<button class="btn-primary" style="flex:1" onclick="Supply.saveGRN()">✅ Confirm Receipt</button>',
     });
@@ -378,9 +402,9 @@ var Supply = {
             +'<div style="font-size:13px;font-weight:700;color:var(--t1);margin-bottom:8px">'+Utils.esc(item.name)+'</div>'
             +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">'
             +'<div><div style="font-size:9px;color:var(--t3);text-transform:uppercase;margin-bottom:4px">Qty Received</div>'
-            +'<input type="number" value="'+item.receivedQty+'" min="0" oninput="Supply._grnCart['+i+'].receivedQty=parseInt(this.value)||0" style="width:100%;font-size:14px;font-weight:700;background:var(--bg2);border:1.5px solid var(--bd2);border-radius:6px;padding:5px 8px;color:var(--ok)"></div>'
+            +'<input type="number" value="'+item.receivedQty+'" min="0" oninput="Supply._grnCart['+i+'].receivedQty=parseInt(this.value)||0;Supply._grnBillTotal()" style="width:100%;font-size:14px;font-weight:700;background:var(--bg2);border:1.5px solid var(--bd2);border-radius:6px;padding:5px 8px;color:var(--ok)"></div>'
             +'<div><div style="font-size:9px;color:var(--t3);text-transform:uppercase;margin-bottom:4px">Cost Price</div>'
-            +'<input type="number" value="'+item.costPrice+'" min="0" step="0.01" oninput="Supply._grnCart['+i+'].costPrice=parseFloat(this.value)||0" style="width:100%;font-size:14px;font-weight:700;background:var(--gb);border:1.5px solid rgba(201,168,76,.2);border-radius:6px;padding:5px 8px;color:var(--g)"></div>'
+            +'<input type="number" value="'+item.costPrice+'" min="0" step="0.01" oninput="Supply._grnCart['+i+'].costPrice=parseFloat(this.value)||0;Supply._grnBillTotal()" style="width:100%;font-size:14px;font-weight:700;background:var(--gb);border:1.5px solid rgba(201,168,76,.2);border-radius:6px;padding:5px 8px;color:var(--g)"></div>'
             +'<div><div style="font-size:9px;color:var(--t3);text-transform:uppercase;margin-bottom:4px">Condition</div>'
             +'<select onchange="Supply._grnCart['+i+'].condition=this.value" style="width:100%;background:var(--bg2);border:1px solid var(--bd2);border-radius:6px;padding:5px;color:var(--t1);font-size:12px">'
             +'<option'+(item.condition==='Good'?' selected':'')+'>Good</option>'
@@ -389,6 +413,35 @@ var Supply = {
             +'</select></div>'
             +'</div></div>';
         }).join('');
+    Supply._grnBillTotal();
+  },
+
+  // ── Supplier bill recorded together with the delivery ─────────────────────
+  _grnBillSection: function() {
+    return '<div style="border-top:1px solid var(--bd);margin-top:12px;padding-top:12px">'
+      +'<div class="fg"><label class="fl">Supplier bill</label>'
+      +'<select class="fi" id="grn-bill-mode" onchange="Supply._onGRNBillMode()">'
+      +'<option value="now">The bill came with the goods — record it now</option>'
+      +'<option value="later">The bill will come later</option>'
+      +'</select></div>'
+      +'<div id="grn-bill-fields"><div class="form-row">'
+      +'<div class="fg"><label class="fl">Supplier invoice no.</label><input class="fi" id="grn-bill-ref" placeholder="e.g. INV-789"></div>'
+      +'<div class="fg"><label class="fl">Due date</label><input class="fi" id="grn-bill-due" type="date"></div></div>'
+      +'<div class="fg"><label class="fl">Extra charges on the bill</label><input class="fi" id="grn-bill-extra" type="number" min="0" step="0.01" placeholder="Transport, loading… (0 if none)" oninput="Supply._grnBillTotal()"></div>'
+      +'<div id="grn-bill-total" style="font-size:13px;color:var(--t2);background:var(--bg3);border-radius:var(--r10);padding:10px 12px"></div></div>'
+      +'</div>';
+  },
+  _onGRNBillMode: function() {
+    var f=Utils.get('grn-bill-fields'), m=(Utils.get('grn-bill-mode')||{}).value;
+    if(f) f.style.display = m==='later' ? 'none' : '';
+  },
+  _grnBillTotal: function() {
+    var el=Utils.get('grn-bill-total'); if(!el) return;
+    var cur=DB.getSettings().currency||'$';
+    var goods=Supply._grnCart.reduce(function(a,i){ return a+(i.receivedQty||0)*(i.costPrice||0); },0);
+    var extra=parseFloat(Utils.val('grn-bill-extra')||0)||0;
+    el.innerHTML='Goods '+Utils.cur(goods,cur)+(extra?' + charges '+Utils.cur(extra,cur):'')
+      +' = <b style="color:var(--wa)">Bill '+Utils.cur(goods+extra,cur)+'</b> <span style="font-size:11px;color:var(--t3)">· added to what you owe this supplier</span>';
   },
 
   saveGRN: function() {
@@ -429,7 +482,19 @@ var Supply = {
     // Mark PO as received
     if(Supply._grnPoRef) DB.updatePurchaseOrder(Supply._grnPoRef,{status:'Received'});
 
-    Toast.show('Stock received ✓ — inventory updated','ok');
+    // The supplier's bill for these goods, if it came with them
+    var billNow=(Utils.get('grn-bill-mode')||{value:'later'}).value==='now';
+    if(billNow){
+      var extra=parseFloat(Utils.val('grn-bill-extra')||0)||0;
+      DB.createBill({
+        supplier: supp?supp.name:'Unknown', supplierId: suppId, kind:'goods',
+        ref: Utils.val('grn-bill-ref'), date: grn.date, dueDate: Utils.val('grn-bill-due'),
+        grnIds:[grn.id], goodsTotal: total, extraCharges: extra, total: total+extra,
+        notes: 'Goods received '+grn.id+(grn.deliveryRef?' ('+grn.deliveryRef+')':''),
+      });
+    }
+
+    Toast.show(billNow?'Stock received and bill recorded ✓':'Stock received ✓ — bill still to come','ok');
     Modal.close();
     Supply.render();
   },
@@ -442,6 +507,7 @@ var Supply = {
       body:'<div class="card card-body">'
           +'<div class="report-row"><span class="report-label">Supplier</span><span class="report-val">'+Utils.esc(g.supplier)+'</span></div>'
           +(g.poRef?'<div class="report-row"><span class="report-label">PO Reference</span><span class="report-val">'+g.poRef+'</span></div>':'')
+          +'<div class="report-row"><span class="report-label">Supplier bill</span><span class="report-val">'+(g.billId?'<a style="color:var(--ok);cursor:pointer" onclick="Modal.close();Supply.viewBill(\''+g.billId+'\')">'+g.billId+' →</a>':'<span style="color:var(--wa)">Not billed yet</span>')+'</span></div>'
           +(g.locationName?'<div class="report-row"><span class="report-label">Received into</span><span class="report-val">'+Utils.esc(g.locationName)+'</span></div>':'')
           +(g.deliveryRef?'<div class="report-row"><span class="report-label">Delivery Note</span><span class="report-val">'+Utils.esc(g.deliveryRef)+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Total Value</span><span class="report-val gold">'+Utils.cur(g.total,cur)+'</span></div>'
@@ -454,7 +520,8 @@ var Supply = {
                 +'<span class="report-val gold">'+Utils.cur(item.costPrice*item.receivedQty,cur)+'</span></div>';
             }).join('')
           +'</div>',
-      footer:'<button class="btn-primary" style="flex:1" onclick="Modal.close()">Close</button>',
+      footer:'<button class="btn-ghost" onclick="Modal.close()">Close</button>'
+            +(g.billId?'':'<button class="btn-primary" style="flex:1" onclick="Modal.close();Supply.openNewBill(\''+g.supplierId+'\',\''+g.id+'\')">🧾 Record its bill</button>'),
     });
   },
 
@@ -487,60 +554,119 @@ var Supply = {
       : '<div class="sec"><div class="empty"><div class="empty-icon">🧾</div><div class="empty-title">No supplier bills yet</div><div class="empty-sub">Record supplier invoices here to track what you owe</div><div class="empty-action"><button class="btn-primary btn-sm" onclick="Supply.openNewBill()">＋ Add Bill</button></div></div></div>';
   },
 
-  openNewBill: function() {
-    var suppliers=DB.getSuppliers();
+  // New bill. For goods, it is built from the supplier's deliveries that no bill covers yet.
+  openNewBill: function(supplierId, grnId) {
+    Supply._billPick = grnId ? [grnId] : [];
     Modal.open({
       title:'Add Supplier Bill', sub:'Record an invoice from a supplier', barColor:'var(--wa)',
       body:'<div class="fg"><label class="fl">Supplier *</label>'
-          +'<select class="fi" id="bill-supp" onchange="Supply._onBillSuppChange(this)">'+QuickCreate.supplierOptions()+'</select></div>'
-          +'<div class="fg"><label class="fl">Supplier Invoice Number</label>'
-          +'<input class="fi" id="bill-ref" placeholder="e.g. INV-789"></div>'
+          +'<select class="fi" id="bill-supp" onchange="Supply._onBillSuppChange(this)">'+QuickCreate.supplierOptions(supplierId)+'</select></div>'
+          +'<div class="fg"><label class="fl">This bill is for *</label>'
+          +'<select class="fi" id="bill-kind" onchange="Supply._renderBillForm()">'
+          +'<option value="goods">Goods we received</option>'
+          +'<option value="opening">Opening balance (owed before using SmartStock)</option>'
+          +'<option value="other">Something else (service, transport, repairs…)</option>'
+          +'</select></div>'
+          +'<div id="bill-grns"></div>'
           +'<div class="form-row">'
-          +'<div class="fg"><label class="fl">Invoice Date</label>'
-          +'<input class="fi" id="bill-date" type="date" value="'+Utils.today()+'"></div>'
-          +'<div class="fg"><label class="fl">Due Date</label>'
-          +'<input class="fi" id="bill-due" type="date"></div></div>'
-          +'<div class="fg"><label class="fl">Amount *</label>'
-          +'<input class="fi" id="bill-amt" type="number" step="0.01" min="0" placeholder="0.00" style="font-size:18px;font-weight:700"></div>'
-          +'<div class="fg"><label class="fl">Notes</label>'
-          +'<input class="fi" id="bill-notes" placeholder="What was this for?"></div>',
+          +'<div class="fg"><label class="fl">Supplier Invoice Number</label><input class="fi" id="bill-ref" placeholder="e.g. INV-789"></div>'
+          +'<div class="fg"><label class="fl">Invoice Date</label><input class="fi" id="bill-date" type="date" value="'+Utils.today()+'"></div></div>'
+          +'<div class="fg"><label class="fl">Due Date</label><input class="fi" id="bill-due" type="date"></div>'
+          +'<div id="bill-amt-wrap"></div>'
+          +'<div class="fg"><label class="fl">Notes</label><input class="fi" id="bill-notes" placeholder="What was this for?"></div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             +'<button class="btn-primary" style="flex:1" onclick="Supply.saveBill()">💾 Save Bill</button>',
     });
+    if (supplierId) { var el=Utils.get('bill-supp'); if(el) el.value=supplierId; }
+    Supply._renderBillForm();
   },
 
   _onBillSuppChange: function(sel) {
-    QuickCreate.onSupplierChange(sel, function(newSupp) {
+    if (QuickCreate.onSupplierChange(sel, function(newSupp) {
       var billSel = Utils.get('bill-supp');
-      if (billSel) {
-        billSel.innerHTML = QuickCreate.supplierOptions(newSupp.id);
-        billSel.value = newSupp.id;
-      }
-    });
+      if (billSel) { billSel.innerHTML = QuickCreate.supplierOptions(newSupp.id); billSel.value = newSupp.id; }
+      Supply._billPick = []; Supply._renderBillForm();
+    })) return;
+    Supply._billPick = [];
+    Supply._renderBillForm();
+  },
+
+  _renderBillForm: function() {
+    var cur=DB.getSettings().currency||'$';
+    var suppId=(Utils.get('bill-supp')||{value:''}).value;
+    var kind=(Utils.get('bill-kind')||{value:'goods'}).value;
+    var gEl=Utils.get('bill-grns'), aEl=Utils.get('bill-amt-wrap');
+    if(!gEl||!aEl) return;
+    if(kind!=='goods'){
+      gEl.innerHTML='';
+      aEl.innerHTML='<div class="fg"><label class="fl">Amount *</label>'
+        +'<input class="fi" id="bill-amt" type="number" step="0.01" min="0" placeholder="0.00" style="font-size:18px;font-weight:700"></div>';
+      return;
+    }
+    if(!suppId){ gEl.innerHTML='<div style="font-size:12px;color:var(--t3);margin-bottom:10px">Choose the supplier to see the goods received from them that are not billed yet.</div>'; aEl.innerHTML=''; return; }
+    var list=DB.unbilledGRNs(suppId);
+    if(!list.length){
+      gEl.innerHTML='<div style="background:var(--wab);border-radius:var(--r10);padding:12px;font-size:13px;color:var(--t1);margin-bottom:10px">'
+        +'No goods from this supplier are waiting for a bill. Record the delivery first under <b>Received (GRN)</b>: '
+        +'a bill for goods must match goods that arrived.</div>';
+      aEl.innerHTML=''; return;
+    }
+    gEl.innerHTML='<div class="fl" style="margin-bottom:6px">Goods received, not billed yet. Tick the ones on this bill</div><div class="card" style="margin-bottom:10px">'
+      +list.map(function(g){
+        var on=Supply._billPick.indexOf(g.id)>-1;
+        return '<label class="list-item" style="cursor:pointer"><input type="checkbox" '+(on?'checked ':'')+'onchange="Supply._toggleBillGRN(\''+g.id+'\',this.checked)" style="width:18px;height:18px;margin-right:10px">'
+          +'<div class="list-info"><div class="list-name">'+g.id+' · '+Utils.date(g.date)+'</div>'
+          +'<div class="list-meta">'+(g.items||[]).map(function(i){ return Utils.esc(i.name)+' ×'+i.receivedQty; }).join(', ')+(g.deliveryRef?' · '+Utils.esc(g.deliveryRef):'')+'</div></div>'
+          +'<div class="list-right"><div class="list-val">'+Utils.cur(g.total,cur)+'</div></div></label>';
+      }).join('')+'</div>';
+    aEl.innerHTML='<div class="fg"><label class="fl">Extra charges on the bill</label>'
+      +'<input class="fi" id="bill-extra" type="number" min="0" step="0.01" placeholder="Transport, loading… (0 if none)" oninput="Supply._billTotal()"></div>'
+      +'<div id="bill-total" style="font-size:13px;color:var(--t2);background:var(--bg3);border-radius:var(--r10);padding:10px 12px;margin-bottom:10px"></div>';
+    Supply._billTotal();
+  },
+  _toggleBillGRN: function(id, on) {
+    Supply._billPick = Supply._billPick.filter(function(x){ return x!==id; });
+    if(on) Supply._billPick.push(id);
+    Supply._billTotal();
+  },
+  _billGoods: function() {
+    return DB.getGRNs().filter(function(g){ return Supply._billPick.indexOf(g.id)>-1; })
+      .reduce(function(a,g){ return a+(parseFloat(g.total)||0); },0);
+  },
+  _billTotal: function() {
+    var el=Utils.get('bill-total'); if(!el) return;
+    var cur=DB.getSettings().currency||'$';
+    var goods=Supply._billGoods(), extra=parseFloat(Utils.val('bill-extra')||0)||0;
+    el.innerHTML=Supply._billPick.length
+      ? 'Goods '+Utils.cur(goods,cur)+(extra?' + charges '+Utils.cur(extra,cur):'')+' = <b style="color:var(--wa)">Bill '+Utils.cur(goods+extra,cur)+'</b>'
+      : 'Tick the deliveries this bill is for';
   },
 
   saveBill: function() {
     var suppId=(Utils.get('bill-supp')||{value:''}).value;
-    var amt=parseFloat(Utils.val('bill-amt')||0);
+    var kind=(Utils.get('bill-kind')||{value:'goods'}).value;
     if(!suppId){ Toast.show('Select a supplier','err'); return; }
-    if(!amt){ Toast.show('Enter the amount','err'); return; }
     var supp=DB.getSuppliers().find(function(s){ return s.id===suppId; });
-    DB.addSupplierBill({
-      supplier: supp?supp.name:'Unknown',
-      supplierId: suppId,
-      ref: Utils.val('bill-ref'),
-      date: Utils.val('bill-date')||Utils.today(),
-      dueDate: Utils.val('bill-due'),
-      total: amt,
-      balance: amt,
-      notes: Utils.val('bill-notes'),
-      status: 'Unpaid',
-    });
-    // Update supplier balance
-    if(supp){ DB.updateSupplier(suppId,{balance:(parseFloat(supp.balance)||0)+amt}); }
+    var bill={ supplier: supp?supp.name:'Unknown', supplierId: suppId, kind: kind,
+      ref: Utils.val('bill-ref'), date: Utils.val('bill-date')||Utils.today(), dueDate: Utils.val('bill-due'),
+      notes: Utils.val('bill-notes') };
+    if(kind==='goods'){
+      var open=DB.unbilledGRNs(suppId);
+      var picked=Supply._billPick.filter(function(id){ return open.some(function(g){ return g.id===id; }); });
+      if(!picked.length){ Toast.show('Tick the goods this bill is for','err'); return; }
+      var goods=Supply._billGoods(), extra=parseFloat(Utils.val('bill-extra')||0)||0;
+      if(extra<0){ Toast.show('Extra charges cannot be negative','err'); return; }
+      bill.grnIds=picked; bill.goodsTotal=goods; bill.extraCharges=extra; bill.total=goods+extra;
+    } else {
+      var amt=parseFloat(Utils.val('bill-amt')||0);
+      if(!(amt>0)){ Toast.show('Enter the amount','err'); return; }
+      bill.total=amt;
+    }
+    DB.createBill(bill);
+    Supply._billPick=[];
     Toast.show('Bill saved ✓','ok');
     Modal.close();
-    Supply.render();
+    if (Router.current==='suppliers') Suppliers.render(); else Supply.render();
   },
 
   viewBill: function(id) {
@@ -548,17 +674,38 @@ var Supply = {
     var cur=DB.getSettings().currency||'$';
     var today=Utils.today();
     var isOverdue=b.status!=='Paid'&&b.dueDate&&b.dueDate<today;
+    var kindLabel={goods:'Goods received',opening:'Opening balance',other:'Other'}[b.kind]||'Not linked to a delivery';
+    var grns=(b.grnIds||[]).map(function(gid){ return DB.getGRNs().find(function(g){ return g.id===gid; }); }).filter(Boolean);
+    var pays=Array.isArray(b.payments)?b.payments:(DB.billPaid(b)>0?[{amount:DB.billPaid(b),date:'',method:'',note:'Paid before payments were recorded'}]:[]);
     Modal.open({
       title:b.id, sub:Utils.esc(b.supplier), barColor:b.status==='Paid'?'var(--ok)':isOverdue?'var(--er)':'var(--wa)',
       body:'<div class="card card-body">'
           +'<div class="report-row"><span class="report-label">Supplier</span><span class="report-val">'+Utils.esc(b.supplier)+'</span></div>'
+          +'<div class="report-row"><span class="report-label">For</span><span class="report-val">'+kindLabel+'</span></div>'
           +(b.ref?'<div class="report-row"><span class="report-label">Supplier Invoice No.</span><span class="report-val">'+Utils.esc(b.ref)+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Invoice Date</span><span class="report-val">'+Utils.date(b.date)+'</span></div>'
           +(b.dueDate?'<div class="report-row"><span class="report-label">Due Date</span><span class="report-val" style="color:'+(isOverdue?'var(--er)':'var(--t1)')+'">'+Utils.date(b.dueDate)+(isOverdue?' ⚠️ OVERDUE':'')+'</span></div>':'')
+          +(b.goodsTotal!=null?'<div class="report-row"><span class="report-label">Goods</span><span class="report-val">'+Utils.cur(b.goodsTotal,cur)+'</span></div>':'')
+          +(b.extraCharges?'<div class="report-row"><span class="report-label">Extra charges</span><span class="report-val">'+Utils.cur(b.extraCharges,cur)+'</span></div>':'')
           +'<div class="report-row"><span class="report-label">Total Amount</span><span class="report-val gold">'+Utils.cur(b.total,cur)+'</span></div>'
+          +'<div class="report-row"><span class="report-label">Paid</span><span class="report-val" style="color:var(--ok)">'+Utils.cur(DB.billPaid(b),cur)+'</span></div>'
           +'<div class="report-row"><span class="report-label">Balance Due</span><span class="report-val" style="color:'+(b.balance>0?'var(--wa)':'var(--ok)')+'">'+Utils.cur(b.balance,cur)+'</span></div>'
           +(b.notes?'<div style="font-size:12px;color:var(--t2);margin-top:8px;padding-top:8px;border-top:1px solid var(--bd)">'+Utils.esc(b.notes)+'</div>':'')
-          +'</div>',
+          +'</div>'
+          +(grns.length?'<div class="sec-title" style="margin:12px 0 6px">📦 Goods on this bill</div><div class="card">'
+            +grns.map(function(g){
+              return '<div class="list-item" onclick="Modal.close();Supply.viewGRN(\''+g.id+'\')" style="cursor:pointer">'
+                +'<div class="list-info"><div class="list-name">'+g.id+' · '+Utils.date(g.date)+(g.locationName?' · '+Utils.esc(g.locationName):'')+'</div>'
+                +'<div class="list-meta">'+(g.items||[]).map(function(i){ return Utils.esc(i.name)+' ×'+i.receivedQty+(i.condition&&i.condition!=='Good'?' ('+i.condition+')':''); }).join(', ')+'</div></div>'
+                +'<div class="list-right"><div class="list-val">'+Utils.cur(g.total,cur)+'</div></div></div>';
+            }).join('')+'</div>':'')
+          +(!b.kind?'<div style="font-size:12px;color:var(--t3);margin-top:10px">This bill was recorded before bills were linked to deliveries.</div>':'')
+          +(pays.length?'<div class="sec-title" style="margin:12px 0 6px">💳 Payments</div><div class="card">'
+            +pays.map(function(p){
+              return '<div class="list-item"><div class="list-info"><div class="list-name">'+(p.date?Utils.date(p.date):'Date not recorded')+(p.method?' · '+Utils.esc(p.method):'')+'</div>'
+                +(p.note||p.by?'<div class="list-meta">'+Utils.esc([p.note,p.by].filter(Boolean).join(' · '))+'</div>':'')+'</div>'
+                +'<div class="list-right"><div class="list-val" style="color:var(--ok)">'+Utils.cur(p.amount,cur)+'</div></div></div>';
+            }).join('')+'</div>':''),
       footer:'<button class="btn-ghost" onclick="Modal.close()">Close</button>'
             +(b.status!=='Paid'?'<button class="btn-primary" style="flex:1" onclick="Modal.close();Supply.openPayBill(\''+id+'\')">💳 Pay Bill</button>':''),
     });
@@ -574,27 +721,26 @@ var Supply = {
           +'<div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800"><span style="color:var(--wa)">Balance Due</span><span style="color:var(--wa)">'+Utils.cur(b.balance,cur)+'</span></div>'
           +'</div>'
           +'<div class="fg"><label class="fl">Amount Paying Now *</label>'
-          +'<input class="fi" id="pb2-amt" type="number" value="'+b.balance.toFixed(2)+'" min="0.01" step="0.01" style="font-size:18px;font-weight:700;color:var(--ok)"></div>'
+          +'<input class="fi" id="pb2-amt" type="number" value="'+(parseFloat(b.balance)||0).toFixed(2)+'" min="0.01" step="0.01" style="font-size:18px;font-weight:700;color:var(--ok)"></div>'
+          +'<div class="form-row">'
           +'<div class="fg"><label class="fl">Payment Method</label>'
-          +'<select class="fi" id="pb2-method"><option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option></select></div>',
+          +'<select class="fi" id="pb2-method"><option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option><option>Cheque</option></select></div>'
+          +'<div class="fg"><label class="fl">Date Paid</label><input class="fi" id="pb2-date" type="date" value="'+Utils.today()+'"></div></div>'
+          +'<div class="fg"><label class="fl">Note</label><input class="fi" id="pb2-note" placeholder="e.g. receipt no., who received it"></div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             +'<button class="btn-primary" style="flex:1" onclick="Supply.payBill(\''+id+'\')">💳 Record Payment</button>',
     });
   },
 
   payBill: function(id) {
-    var b=DB.getSupplierBills().find(function(x){ return x.id===id; }); if(!b) return;
-    var paying=Math.min(parseFloat(Utils.val('pb2-amt')||0),parseFloat(b.balance)||0);
-    if(paying<=0){ Toast.show('Enter valid amount','err'); return; }
-    var newBal=Math.max(0,b.balance-paying);
-    var newStatus=newBal<=0?'Paid':'Partial';
-    DB.updateSupplierBill(id,{balance:newBal,status:newStatus});
-    // Reduce supplier balance
-    var supp=DB.getSuppliers().find(function(s){ return s.id===b.supplierId; });
-    if(supp){ DB.updateSupplier(b.supplierId,{balance:Math.max(0,(parseFloat(supp.balance)||0)-paying)}); }
-    Toast.show(newStatus==='Paid'?'Bill fully paid ✅':'Payment recorded ✓','ok');
+    var amt=parseFloat(Utils.val('pb2-amt')||0);
+    if(!(amt>0)){ Toast.show('Enter valid amount','err'); return; }
+    var paid=DB.payBill(id, amt, (Utils.get('pb2-method')||{value:'Cash'}).value, Utils.val('pb2-date')||Utils.today(), Utils.val('pb2-note'));
+    if(!paid){ Toast.show('Nothing left to pay on this bill','err'); return; }
+    var b=DB.getSupplierBills().find(function(x){ return x.id===id; });
+    Toast.show(b&&b.status==='Paid'?'Bill fully paid ✅':'Payment recorded ✓','ok');
     Modal.close();
-    Supply.render();
+    if (Router.current==='suppliers') Suppliers.render(); else Supply.render();
   },
 
   // ══════════════════════════════════════════════════════════════════════════

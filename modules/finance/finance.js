@@ -73,9 +73,8 @@ var Finance = {
     // Cash out: salary paid
     var salaryPaid = payroll.reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
 
-    // Cash out: supplier payments (amounts paid to suppliers — tracked as reduced balance)
-    // We don't have a supplier payment ledger, so we note this as a placeholder
-    var supplierPaid = 0; // Would come from supplier payment records if tracked
+    // Cash out: payments made on supplier bills
+    var supplierPaid = DB.supplierPayments().reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
 
     var totalCashIn  = cashFromSales + cashFromPartial + debtCollected;
     var totalCashOut = expCashOut + salaryPaid + supplierPaid;
@@ -178,6 +177,7 @@ var Finance = {
       + '<div style="font-size:10px;font-weight:800;color:var(--er);text-transform:uppercase;letter-spacing:.1em;margin:14px 0 8px;padding-top:10px;border-top:1px solid var(--bd)">CASH OUT</div>'
       + cashRow('Expenses Paid', Utils.cur(expCashOut,cur), 'var(--er)')
       + (salaryPaid>0 ? cashRow('Salary Payments', Utils.cur(salaryPaid,cur), 'var(--er)') : '')
+      + (supplierPaid>0 ? cashRow('Supplier Payments', Utils.cur(supplierPaid,cur), 'var(--er)', 'Paid on supplier bills') : '')
       + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:1px solid var(--bd2);margin-top:4px">'
       + '<span style="color:var(--t1)">Total Cash Out</span><span style="color:var(--er);font-family:var(--fm)">'+Utils.cur(totalCashOut,cur)+'</span></div>'
       + '<div style="display:flex;justify-content:space-between;padding:12px 0;font-weight:900;font-size:18px;border-top:2px solid var(--in);margin-top:6px">'
