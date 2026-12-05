@@ -62,6 +62,13 @@ const FREE_IS_GROQ = FREE_KEY.startsWith("gsk_");
 const FREE_BASE = (clean(Deno.env.get("AI_BASE_URL"))
   || (FREE_IS_GEMINI ? "https://generativelanguage.googleapis.com/v1beta/openai" : "https://api.groq.com/openai/v1")).replace(/\/+$/, "");
 const FREE_MODEL = clean(Deno.env.get("AI_MODEL")) || (FREE_IS_GEMINI ? "gemini-2.5-flash" : "openai/gpt-oss-120b");
+// Backup models: free limits are counted per model, so when one is used up the next one answers.
+// AI_FALLBACK_MODELS (optional secret) = comma-separated list to use instead of the defaults below.
+const FREE_MODELS = [...new Set([FREE_MODEL, ...(clean(Deno.env.get("AI_FALLBACK_MODELS"))
+  ? clean(Deno.env.get("AI_FALLBACK_MODELS")).split(",").map((m) => m.trim()).filter(Boolean)
+  : FREE_IS_GEMINI ? ["gemini-2.5-flash-lite", "gemini-2.0-flash"]
+  : FREE_IS_GROQ ? ["openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct"]
+  : [])])];
 const FREE_NAME = FREE_IS_GEMINI ? "Google Gemini" : FREE_IS_GROQ ? "Groq" : "the free AI provider";
 const CHOICE = clean(Deno.env.get("AI_PROVIDER")).toLowerCase();
 const PROVIDER: "free" | "claude" | "" = CHOICE === "claude" && API_KEY ? "claude" : CHOICE === "free" && FREE_KEY ? "free"
@@ -520,11 +527,11 @@ const FREE_TOOLS = TOOLS.map((t) => ({
 
 class FreeError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 
-async function freeChat(messages: Row[], maxTokens: number, tools: Row[]): Promise<Row> {
+async function freeChatOnce(model: string, messages: Row[], maxTokens: number, tools: Row[]): Promise<Row> {
   const res = await fetch(`${FREE_BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${FREE_KEY}` },
-    body: JSON.stringify({ model: FREE_MODEL, messages, tools, tool_choice: "auto", temperature: 0.2, max_tokens: maxTokens }),
+    body: JSON.stringify({ model, messages, tools, tool_choice: "auto", temperature: 0.2, max_tokens: maxTokens }),
   });
   const text = await res.text();
   let data: Row = {};
@@ -534,22 +541,44 @@ async function freeChat(messages: Row[], maxTokens: number, tools: Row[]): Promi
   return data;
 }
 
+// A model is skipped (next one tried) when its limit is used up or it no longer exists
+function skipModel(e: unknown): boolean {
+  const st = (e as FreeError).status || 0, m = String((e as Error).message || "");
+  return st === 429 || st === 404 || (st === 400 && /model|decommission|not supported|does not support|tool/i.test(m) && !/api key/i.test(m));
+}
+
+// Tries the current model, then the backups; state.i remembers which model this question is on
+async function freeChat(state: { i: number; skipped: Row[] }, messages: Row[], maxTokens: number, tools: Row[]): Promise<Row> {
+  let last: unknown;
+  for (; state.i < FREE_MODELS.length; state.i++) {
+    try {
+      return await freeChatOnce(FREE_MODELS[state.i], messages, maxTokens, tools);
+    } catch (e) {
+      if (!skipModel(e)) throw e;
+      last = e;
+      state.skipped.push({ model: FREE_MODELS[state.i], status: (e as FreeError).status, message: String((e as Error).message).slice(0, 200) });
+    }
+  }
+  throw last || new FreeError(429, "No free model available");
+}
+
 async function answerWithFreeAI(history: Row[], systemText: string, auth: string, isReport: boolean, debug: boolean, allowActions: boolean) {
   const messages: Row[] = [{ role: "system", content: systemText }, ...history];
   const used: string[] = [], trace: Row[] = [], proposed: Row[] = [];
   const tools = allowActions ? FREE_TOOLS : FREE_TOOLS.filter((t) => t.function.name !== "propose_action");
+  const state = { i: 0, skipped: [] as Row[] };
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      const data = await freeChat(messages, isReport ? 6000 : 2500, tools);
+      const data = await freeChat(state, messages, isReport ? 6000 : 2500, tools);
       const msg = data.choices?.[0]?.message || {};
       const calls: Row[] = msg.tool_calls || [];
       if (!calls.length) {
         const text = String(msg.content || "").trim();
-        console.log(JSON.stringify({ event: "ai_agent_v2_free", provider: FREE_NAME, model: FREE_MODEL, steps: step + 1, tools: used, usage: data.usage }));
+        console.log(JSON.stringify({ event: "ai_agent_v2_free", provider: FREE_NAME, model: FREE_MODELS[state.i], skipped: state.skipped, steps: step + 1, tools: used, usage: data.usage }));
         if (!text) return json({ error: "The AI returned an empty answer. Please try again.", type: "empty" }, 502);
         return json({
-          content: [{ type: "text", text }], tools_used: used, model: data.model || FREE_MODEL, steps: step + 1,
-          ...(proposed.length ? { actions: proposed } : {}), ...(debug ? { trace, usage: data.usage } : {}),
+          content: [{ type: "text", text }], tools_used: used, model: data.model || FREE_MODELS[state.i], steps: step + 1,
+          ...(proposed.length ? { actions: proposed } : {}), ...(debug ? { trace, usage: data.usage, skipped: state.skipped } : {}),
         });
       }
       messages.push({ role: "assistant", content: msg.content || "", tool_calls: calls });
@@ -576,11 +605,20 @@ async function answerWithFreeAI(history: Row[], systemText: string, auth: string
     return json({ error: "The question needed too many steps. Try asking it more simply.", type: "too_many_steps", tools_used: used }, 200);
   } catch (e) {
     const status = (e as FreeError).status || 0;
-    console.log(JSON.stringify({ event: "ai_agent_v2_free_error", provider: FREE_NAME, model: FREE_MODEL, status, message: String((e as Error).message).slice(0, 300) }));
+    const msgText = String((e as Error).message || "");
+    console.log(JSON.stringify({ event: "ai_agent_v2_free_error", provider: FREE_NAME, models: FREE_MODELS, skipped: state.skipped, status, message: msgText.slice(0, 300) }));
     if (status === 400 && /api key/i.test(String((e as Error).message)) || status === 401 || status === 403) {
       return json({ error: `The ${FREE_NAME} key saved in Supabase (AI_API_KEY) was rejected. Create a new free key and save it again.`, type: "invalid_api_key" }, 502);
     }
-    if (status === 429) return json({ error: `The free AI limit (${FREE_NAME}) is used up for now. Please wait a minute, or until tomorrow if the daily limit is reached, and try again.`, type: "rate_limited" }, 429);
+    if (status === 429) {
+      const daily = state.skipped.some((s) => /per day|daily|\(TPD\)|\(RPD\)/i.test(String(s.message)));
+      return json({
+        error: daily
+          ? `Today's free AI limit (${FREE_NAME}) is used up on all ${FREE_MODELS.length} free models. It resets within 24 hours; please try again later.`
+          : `The free AI (${FREE_NAME}) is busy: too many questions in the last minute. Please wait a minute and try again.`,
+        type: "rate_limited", ...(debug ? { skipped: state.skipped } : {}),
+      }, 429);
+    }
     if (status === 404) return json({ error: `The AI model "${FREE_MODEL}" was not found at ${FREE_NAME}. Check the AI_MODEL secret.`, type: "bad_model" }, 502);
     if (status) return json({ error: `${FREE_NAME} had a problem (${status}): ${String((e as Error).message).slice(0, 160)}`, type: "upstream_error" }, 502);
     return json({ error: "The AI service could not be reached. Please try again.", type: "network" }, 502);
