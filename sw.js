@@ -1,4 +1,4 @@
-﻿const CACHE = 'ssp-v6.45';
+﻿const CACHE = 'ssp-v6.47';
 const ASSETS = [
   './',
   'index.html',

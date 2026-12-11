@@ -1,8 +1,201 @@
 /* === closing.js === */
-/* SmartStock Pro V5 — Daily Closing Report */
+/* SmartStock Pro — Daily Closing (the cashier's end-of-day report)
+   Same steps as the paper / Excel cashier report:
+     1. Sales of the day, by payment method          (from the Sales page)
+     2. Expenses of the day                          (from the Expenses page)
+     3. Cash count of the box, US$ and L$            (typed by the cashier)
+     4. Cash check:
+          opening float
+        + cash received today (cash sales, debt payments in cash, money moved in)
+        − cash paid out today (expenses, salaries, suppliers, money moved out, paid from the drawer)
+        − cash handed to the manager
+        = cash that should be in the box  →  counted − expected = BALANCED / SHORT / OVER
+     5. Close the day: the day is saved and locked. A manager approves it, or reopens it to correct it.
+   While a day is open, what the cashier types is kept on this device (a draft) until the day is closed.
+   Saved closings: DB.getClosings() / DB.saveClosing() in assets/js/database.js (table biz_closings). */
 var ClosingReport = {
-  _usdBills: [100, 50, 20, 10, 5, 1],
-  _lrdBills: [500, 100, 50, 20, 10, 5],
+  _usdBills: [100, 50, 20, 10, 5, 2, 1],
+  _lrdBills: [1000, 500, 100, 50, 20, 10, 5],
+  _tolerance: 0.01,   // a difference smaller than this is BALANCED
+  date: null,         // day shown (YYYY-MM-DD); null = today
+
+  /* ══════════════════════════════════════════════════════════════
+     SMALL HELPERS
+  ══════════════════════════════════════════════════════════════ */
+  _r2: function(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; },
+  _num: function(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; },
+  _usd: function(n) { var v = ClosingReport._r2(n); return (v < 0 ? '−' : '') + Utils.cur(Math.abs(v), '$'); },
+  _lrd: function(n) { var v = ClosingReport._r2(n); return (v < 0 ? '−' : '') + Utils.cur(Math.abs(v), 'L$'); },
+  _signed: function(n) { var v = ClosingReport._r2(n); return (v > 0 ? '+' : v < 0 ? '−' : '') + Utils.cur(Math.abs(v), '$'); },
+  _day: function() { return ClosingReport.date || Utils.today(); },
+  _id: function(date) { return 'CL-' + date; },
+  _user: function() { var u = (typeof Auth !== 'undefined' && Auth.currentUser) || {}; return u.name || u.username || u.email || ''; },
+  _canApprove: function() { return typeof Perms !== 'undefined' && Perms.can('approve_transactions'); },
+  _fullDate: function(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); },
+  _prevDay: function(d) { var t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() - 1); return t.toISOString().slice(0, 10); },
+  _editable: function(rec) { return !rec || rec.status === 'open'; },
+
+  // Draft = what the cashier typed for a day that is not closed yet (kept on this device)
+  _draftKey: function(date) { return 'ssp_close_draft_' + (DB._bizId || 'local') + '_' + date; },
+  _getDraft: function(date) { return Utils.storage.get(ClosingReport._draftKey(date)); },
+  _setDraft: function(date, inp) { Utils.storage.set(ClosingReport._draftKey(date), inp); },
+  _dropDraft: function(date) { Utils.storage.del(ClosingReport._draftKey(date)); },
+
+  /* ══════════════════════════════════════════════════════════════
+     OPENING FLOAT: yesterday's count, carried over
+  ══════════════════════════════════════════════════════════════ */
+  _floatSource: function(date) {
+    var prev = DB.closingBefore(date);
+    if (prev) {
+      var c = prev.figures || {};
+      return { usd: ClosingReport._num(c.countUsd), lrd: ClosingReport._num(c.countLrd), from: prev.date,
+               text: 'Counted at the closing of ' + Utils.date(prev.date) };
+    }
+    var acc = DB.drawerAccount();
+    if (DB.cashReady() && acc && DB.cashStart() <= ClosingReport._prevDay(date)) {
+      return { usd: DB.cashBalances(ClosingReport._prevDay(date))[acc] || 0, lrd: 0, from: 'cash',
+               text: DB.cashAccountName(acc) + ' balance at the end of ' + Utils.date(ClosingReport._prevDay(date)) };
+    }
+    return null;
+  },
+
+  /* ══════════════════════════════════════════════════════════════
+     INPUTS: draft → saved record → defaults
+  ══════════════════════════════════════════════════════════════ */
+  _inputsFrom: function(rec) {
+    return { rate: rec.rate, floatUsd: rec.float && rec.float.usd, floatLrd: rec.float && rec.float.lrd,
+             floatFrom: rec.float && rec.float.from, handed: rec.handed,
+             usd: Object.assign({}, rec.counts && rec.counts.usd), lrd: Object.assign({}, rec.counts && rec.counts.lrd),
+             usdCoins: rec.counts && rec.counts.usdCoins, lrdCoins: rec.counts && rec.counts.lrdCoins,
+             explanation: rec.explanation || '' };
+  },
+  _inputs: function(date, rec) {
+    if (rec && !ClosingReport._editable(rec)) return ClosingReport._inputsFrom(rec);
+    var d = ClosingReport._getDraft(date);
+    if (d) return d;
+    if (rec) return ClosingReport._inputsFrom(rec);
+    var fs = ClosingReport._floatSource(date);
+    return { rate: DB.lrdRate(), floatUsd: fs ? ClosingReport._r2(fs.usd) : '', floatLrd: fs ? ClosingReport._r2(fs.lrd) : '',
+             floatFrom: fs ? fs.from : '', handed: '', usd: {}, lrd: {}, usdCoins: '', lrdCoins: '', explanation: '' };
+  },
+  _readInputs: function() {
+    var g = function(id) { var e = Utils.get(id); return e ? e.value : ''; };
+    var inp = ClosingReport._cur || {};
+    inp.rate = g('cl-rate'); inp.floatUsd = g('cl-float-usd'); inp.floatLrd = g('cl-float-lrd');
+    inp.handed = g('cl-handed'); inp.usdCoins = g('cl-usd-coins'); inp.lrdCoins = g('cl-lrd-coins');
+    inp.explanation = g('cl-expl');
+    inp.usd = {}; ClosingReport._usdBills.forEach(function(b){ inp.usd[b] = g('cl-usd-' + b); });
+    inp.lrd = {}; ClosingReport._lrdBills.forEach(function(b){ inp.lrd[b] = g('cl-lrd-' + b); });
+    return inp;
+  },
+
+  /* ══════════════════════════════════════════════════════════════
+     FIGURES: everything the report shows, worked out from the app's records
+  ══════════════════════════════════════════════════════════════ */
+  compute: function(date, inp, closingId) {
+    var R = ClosingReport, n = R._num;
+    var f = { date: date };
+    var rate = n(inp.rate);
+    f.rate = rate;
+
+    // 1. Sales
+    var sales = DB.getSales().filter(function(s){ return s.date === date; });
+    f.salesCount = sales.length;
+    f.totalSales = R._r2(sales.reduce(function(a, s){ return a + n(s.total); }, 0));
+    var by = {};
+    sales.forEach(function(s){ var m = s.payment || 'Cash'; by[m] = R._r2((by[m] || 0) + n(s.total)); });
+    f.byMethod = by;
+    f.unpaid = R._r2(sales.reduce(function(a, s){ return a + Math.max(0, n(s.balance)); }, 0));
+    f.unpaidCount = sales.filter(function(s){ return n(s.balance) > 0.005; }).length;
+
+    // 2. Expenses of the day (all of them; the cash check only takes those paid from the drawer)
+    var drawer = DB.drawerAccount();
+    f.expenses = DB.getExpenses().filter(function(e){ return e.date === date; }).map(function(e){
+      var acc = e.noCash ? null : DB._acc(e, e.method || 'Cash');
+      return { label: e.description || e.category || 'Expense', category: e.category || '', amount: R._r2(e.amount),
+               from: e.noCash ? 'No money moved' : DB.cashAccountName(acc), fromDrawer: !!acc && acc === drawer };
+    });
+    f.expensesTotal = R._r2(f.expenses.reduce(function(a, e){ return a + e.amount; }, 0));
+
+    // 4. Cash moved in and out of the drawer today (cash ledger, see DB.cashLedger)
+    var groups = {}, order = [];
+    var names = {
+      sale: 'Cash sales (paid at the sale)', collection: 'Debt payments received in cash',
+      expense: 'Expenses paid from the box', salary: 'Salaries paid from the box', supplier: 'Supplier payments from the box',
+      transfer_in: 'Money moved in from other accounts', transfer_out: 'Money moved out (e.g. to the bank)',
+      owner_in: 'Owner put money in', owner_out: 'Owner took money out', paid_out: 'Other money paid out'
+    };
+    DB.cashLedger(date).forEach(function(l){
+      if (l.date !== date || l.account !== drawer) return;
+      if (l.kind === 'opening' || l.kind === 'adjustment' || l.closingId) return;   // not a movement of the day
+      var k = l.kind === 'transfer' || l.kind === 'owner' ? l.kind + (l.amount > 0 ? '_in' : '_out') : l.kind;
+      if (!groups[k]) { groups[k] = { key: k, label: names[k] || k, amount: 0, count: 0 }; order.push(k); }
+      groups[k].amount = R._r2(groups[k].amount + l.amount); groups[k].count++;
+    });
+    var rank = ['sale', 'collection', 'transfer_in', 'owner_in', 'expense', 'salary', 'supplier', 'paid_out', 'transfer_out', 'owner_out'];
+    f.lines = order.map(function(k){ return groups[k]; }).sort(function(a, b){ return rank.indexOf(a.key) - rank.indexOf(b.key); });
+    f.cashIn  = R._r2(f.lines.reduce(function(a, l){ return a + (l.amount > 0 ? l.amount : 0); }, 0));
+    f.cashOut = R._r2(f.lines.reduce(function(a, l){ return a + (l.amount < 0 ? -l.amount : 0); }, 0));
+
+    f.floatUsd = R._r2(n(inp.floatUsd)); f.floatLrd = R._r2(n(inp.floatLrd));
+    f.floatTotal = R._r2(f.floatUsd + (rate > 0 ? f.floatLrd / rate : 0));
+    f.handed = R._r2(n(inp.handed));
+    f.expected = R._r2(f.floatTotal + f.cashIn - f.cashOut - f.handed);
+
+    // 3. Count
+    var cntUsd = 0, cntLrd = 0, touched = false;
+    R._usdBills.forEach(function(b){ var v = inp.usd && inp.usd[b]; if (v !== '' && v != null) touched = true; cntUsd += n(v) * b; });
+    R._lrdBills.forEach(function(b){ var v = inp.lrd && inp.lrd[b]; if (v !== '' && v != null) touched = true; cntLrd += n(v) * b; });
+    if (inp.usdCoins !== '' && inp.usdCoins != null) touched = true;
+    if (inp.lrdCoins !== '' && inp.lrdCoins != null) touched = true;
+    f.countUsd = R._r2(cntUsd + n(inp.usdCoins));
+    f.countLrd = R._r2(cntLrd + n(inp.lrdCoins));
+    f.lrdInUsd = rate > 0 ? R._r2(f.countLrd / rate) : 0;
+    f.counted = R._r2(f.countUsd + (rate > 0 ? f.countLrd / rate : 0));
+    f.hasCount = touched;
+    f.diff = R._r2(f.counted - f.expected);
+    f.result = !touched ? '' : rate <= 0 ? 'NO RATE' : Math.abs(f.diff) < R._tolerance ? 'BALANCED' : f.diff < 0 ? 'SHORT' : 'OVER';
+
+    // For information: profit of the day (not part of the cash check)
+    var allocDay = (DB.getAllocatedDaily ? DB.getAllocatedDaily() : []).reduce(function(a, x){ return a + n(x.daily); }, 0);
+    f.allocDay = R._r2(allocDay);
+    f.profit = R._r2(f.totalSales - f.expensesTotal - f.allocDay);
+    f.debtAll = R._r2(DB.getSales().reduce(function(a, s){ return a + (s.status !== 'Paid' ? Math.max(0, n(s.balance)) : 0); }, 0));
+
+    f.checks = R._checks(date, sales);
+    return f;
+  },
+
+  // Things the cashier should look at before closing
+  _checks: function(date, sales) {
+    var out = [];
+    // Missing invoice numbers between the first and last number of the day
+    var nums = sales.map(function(s){ return String(s.invoiceNo || '').trim(); })
+      .filter(function(x){ return /^\d+$/.test(x); }).map(Number);
+    if (nums.length > 1) {
+      var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
+      if (hi - lo <= 500) {
+        var used = {};
+        DB.getSales().forEach(function(s){ var x = String(s.invoiceNo || '').trim(); if (/^\d+$/.test(x)) used[Number(x)] = true; });
+        var missing = [];
+        for (var i = lo + 1; i < hi; i++) if (!used[i]) missing.push(i);
+        if (missing.length) out.push({ level: 'warn', text: 'Invoice number' + (missing.length > 1 ? 's' : '') + ' missing between '
+          + lo + ' and ' + hi + ': ' + missing.slice(0, 15).join(', ') + (missing.length > 15 ? ' … (' + missing.length + ' in all)' : '')
+          + '. Enter ' + (missing.length > 1 ? 'them' : 'it') + ', or note why in the explanation.' });
+      }
+    }
+    // Earlier days with sales that were never closed (the opening float may be wrong)
+    var closings = DB.getClosings();
+    if (closings.length) {
+      var prev = DB.closingBefore(date), from = prev ? prev.date : closings[closings.length - 1].date;
+      var open = {};
+      DB.getSales().forEach(function(s){ if (s.date > from && s.date < date && !DB.getClosing(s.date)) open[s.date] = true; });
+      var days = Object.keys(open).sort();
+      if (days.length) out.push({ level: 'warn', text: 'Not closed yet: ' + days.slice(0, 7).map(Utils.date).join(', ')
+        + (days.length > 7 ? ' …' : '') + '. Close earlier days first so the opening float is right.' });
+    }
+    return out;
+  },
 
   /* ══════════════════════════════════════════════════════════════
      RENDER
@@ -10,624 +203,469 @@ var ClosingReport = {
   render: function() {
     var pg = Utils.get('pg-closing');
     if (!pg) return;
+    var R = ClosingReport;
+    var date = R._day();
+    var rec = DB.getClosing(date);
+    var editable = R._editable(rec);
+    var inp = R._inputs(date, rec);
+    R._cur = inp;
+    // A closed day shows the figures saved at closing; an open day shows live figures
+    var live = R.compute(date, inp, R._id(date));
+    var f = (!editable && rec.figures) ? rec.figures : live;
+    R._f = f;
+    var dis = editable ? '' : ' disabled';
+    var floatLocked = editable && !!inp.floatFrom && inp.floatFrom !== 'cash' && !R._canApprove();
 
-    var d        = Utils.today();
-    var dateObj  = new Date(d + 'T12:00:00');
-    var fullDate = dateObj.toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
-    var settings = DB.getSettings();
-    var cur      = settings.currency || '$';
-    var bizName  = settings.bizName  || 'SmartStock Pro';
-    var lrdRate  = parseFloat(settings.lrdRate) || 198;
+    var html = '<div class="page-header">'
+      + '<div><div class="page-title">Daily Closing</div><div class="page-sub">' + R._fullDate(date) + '</div></div>'
+      + '<div class="page-actions">'
+      + '<input type="date" class="fi" id="cl-date" value="' + date + '" max="' + Utils.today() + '" style="width:auto;padding:7px 10px" onchange="ClosingReport.go(this.value)">'
+      + '<button class="btn-ghost btn-sm" onclick="ClosingReport.print()">🖨 Print</button>'
+      + '</div></div>';
 
-    // ── DATA ────────────────────────────────────────────────────
-    var sales    = DB.getSales().filter(function(s){ return s.date === d; });
-    var expenses = DB.getExpenses().filter(function(e){ return e.date === d; });
-    var allocs   = DB.getAllocatedDaily ? DB.getAllocatedDaily() : [];
-    var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
-    var allSales = DB.getSales();
+    html += R._statusBanner(rec, live);
 
-    var grossSales  = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var manExp      = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var totalExp    = manExp + allocDay;
-    var netProfit   = grossSales - totalExp;
-    var margin      = grossSales > 0 ? (netProfit/grossSales*100).toFixed(1) : '0.0';
-    var isProfit    = netProfit >= 0;
+    // Checks
+    if (editable && f.checks && f.checks.length) {
+      html += '<div class="sec">' + f.checks.map(function(c){
+        return '<div style="padding:10px 12px;margin-bottom:8px;background:var(--wab);border:1px solid rgba(217,119,6,.35);border-radius:var(--r8);font-size:12.5px;color:var(--t1);line-height:1.5">⚠️ ' + Utils.esc(c.text) + '</div>';
+      }).join('') + '</div>';
+    }
 
-    var payMethods  = {};
-    sales.forEach(function(s){ var m=s.payment||'Cash'; payMethods[m]=(payMethods[m]||0)+(parseFloat(s.total)||0); });
-    var cashSales   = payMethods['Cash']||0;
-    var momoSales   = (payMethods['Mobile Money']||0)+(payMethods['MoMo']||0);
-    var bankSales   = payMethods['Bank Transfer']||0;
-    var creditAmt   = sales.filter(function(s){ return s.status!=='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
+    // ── 1. SALES ─────────────────────────────────────────────────
+    html += '<div class="sec"><div class="sec-title">1. Sales</div><div class="card card-body">'
+      + R._row('Total sales', R._usd(f.totalSales), 'var(--g)', true)
+      + Object.keys(f.byMethod || {}).sort().map(function(m){ return R._row('&nbsp;&nbsp;' + Utils.esc(m), R._usd(f.byMethod[m])); }).join('')
+      + R._row('Not paid yet (credit given today)', R._usd(f.unpaid) + (f.unpaidCount ? ' · ' + f.unpaidCount : ''), f.unpaid > 0 ? 'var(--wa)' : 'var(--t2)')
+      + R._row('Invoices', String(f.salesCount))
+      + '</div></div>';
 
-    var expCats = {};
-    expenses.forEach(function(e){ expCats[e.category]=(expCats[e.category]||0)+(parseFloat(e.amount)||0); });
+    // ── 2. EXPENSES ──────────────────────────────────────────────
+    html += '<div class="sec"><div class="sec-title">2. Expenses</div><div class="card card-body">'
+      + (f.expenses && f.expenses.length ? f.expenses.map(function(e){
+          return '<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd)">'
+            + '<div style="min-width:0"><div style="font-size:13px;color:var(--t1)">' + Utils.esc(e.label) + '</div>'
+            + '<div style="font-size:11px;color:var(--t3)">' + Utils.esc(e.category) + (e.category ? ' · ' : '') + 'paid from ' + Utils.esc(e.from) + '</div></div>'
+            + '<div style="font-size:13px;font-weight:700;color:var(--er);font-family:var(--fm);white-space:nowrap">' + R._usd(e.amount) + '</div></div>';
+        }).join('') : '<div style="font-size:13px;color:var(--t3);padding:4px 0">No expenses recorded for this day.</div>')
+      + R._row('Total expenses', R._usd(f.expensesTotal), 'var(--er)', true)
+      + (editable ? '<div style="font-size:11px;color:var(--t3);margin-top:8px">Add a missing expense on the <a href="#" onclick="Router.go(\'expenses\');return false">Expenses</a> page; it shows here at once.</div>' : '')
+      + '</div></div>';
 
-    var creditGiven = sales.filter(function(s){ return s.status!=='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
-    var totalDebt   = allSales.filter(function(s){ return s.status!=='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
-
-    var marginN = parseFloat(margin);
-    var statusIcon, statusLabel, statusColor;
-    if (isProfit && marginN >= 20)     { statusIcon='🟢'; statusLabel='Excellent';        statusColor='var(--ok)'; }
-    else if (isProfit && marginN >= 5)  { statusIcon='🟡'; statusLabel='Fair';             statusColor='var(--wa)'; }
-    else                                { statusIcon='🔴'; statusLabel='Needs Attention';  statusColor='var(--er)'; }
-
-    pg.innerHTML =
-      '<div class="page-header">'
-      + '<div><div class="page-title">Daily Closing</div><div class="page-sub">' + fullDate + '</div></div>'
-      + '<div class="page-actions"><button class="btn-primary btn-sm" onclick="ClosingReport.print()">🖨 Print</button></div>'
-      + '</div>'
-
-      // ── 1. PROFIT SUMMARY ─────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">1. Profit Summary</div>'
-      + '<div class="card card-body">'
-      + ClosingReport._row('Gross Sales',   Utils.cur(grossSales,cur), 'var(--g)', true)
-      + ClosingReport._row('Total Expenses','− '+Utils.cur(totalExp,cur), 'var(--er)', false)
-      + '<div style="height:1px;background:var(--bd2);margin:10px 0"></div>'
-      + ClosingReport._row('NET PROFIT', Utils.cur(netProfit,cur), isProfit?'var(--ok)':'var(--er)', true, '18px')
-      + ClosingReport._row('Profit Margin', margin+'%', isProfit?'var(--ok)':'var(--er)', false)
-      + '<div style="text-align:center;margin-top:14px;padding:12px;background:'+(isProfit?'var(--okb)':'var(--erb)')+';border:1.5px solid '+(isProfit?'var(--okbd)':'var(--erbd)')+';border-radius:var(--r12)">'
-      + '<div style="font-size:22px;font-weight:900;color:'+(isProfit?'var(--ok)':'var(--er)') + '">' + (isProfit?'✅ PROFIT':'❌ LOSS') + '</div>'
-      + '</div></div></div>'
-
-      // ── 2. SALES SUMMARY ──────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">2. Sales Summary</div>'
-      + '<div class="card card-body">'
-      + ClosingReport._row('Gross Sales',       Utils.cur(grossSales,cur))
-      + ClosingReport._row('Cash Sales',         Utils.cur(cashSales,cur))
-      + ClosingReport._row('Mobile Money',       Utils.cur(momoSales,cur))
-      + ClosingReport._row('Bank Transfer',      Utils.cur(bankSales,cur))
-      + (creditAmt>0 ? ClosingReport._row('Credit (Unpaid)',Utils.cur(creditAmt,cur),'var(--wa)') : '')
-      + '<div style="height:1px;background:var(--bd2);margin:8px 0"></div>'
-      + ClosingReport._row('Total Transactions', sales.length+' sales','var(--t1)',true)
-      + '</div></div>'
-
-      // ── 2b. BY STAFF + SCANNED RECEIPTS ───────────────────────
-      + ClosingReport._staffScreen(sales, cur)
-
-      // ── 3. EXPENSE SUMMARY ────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">3. Expense Summary</div>'
-      + '<div class="card card-body">'
-      + ['Salary','Transportation','Rent','Utilities','Fuel','Internet','Marketing','Maintenance'].map(function(cat){
-          var a=expCats[cat]||0;
-          return ClosingReport._row(cat, a>0?Utils.cur(a,cur):'—', a>0?'var(--er)':'var(--t3)');
-        }).join('')
-      + ((expCats['Other']||0)+(expCats['Miscellaneous']||0)>0 ? ClosingReport._row('Other',Utils.cur((expCats['Other']||0)+(expCats['Miscellaneous']||0),cur),'var(--er)') : '')
-      + (allocDay>0 ? ClosingReport._row('Allocated (Daily)',Utils.cur(allocDay,cur),'var(--wa)') : '')
-      + '<div style="height:1px;background:var(--bd2);margin:8px 0"></div>'
-      + ClosingReport._row('TOTAL EXPENSES', Utils.cur(totalExp,cur),'var(--er)',true)
-      + '</div></div>'
-
-      // ── 4. CASH COUNT RECONCILIATION ──────────────────────────
-      + '<div class="sec"><div class="sec-title">4. Cash Count Reconciliation</div>'
-
-      // Rate setter
-      + '<div style="background:var(--gb3);border:1px solid rgba(212,168,67,.2);border-radius:var(--r12);padding:12px 14px;margin-bottom:12px;display:flex;align-items:center;gap:12px">'
-      + '<span style="font-size:13px;color:var(--t1);font-weight:600;white-space:nowrap">🇱🇷 Exchange Rate:</span>'
-      + '<span style="font-size:12px;color:var(--t2);white-space:nowrap">L$</span>'
-      + '<input type="number" id="cl-rate" value="'+lrdRate+'" min="1" placeholder="'+lrdRate+'"'
-      + ' oninput="ClosingReport.calcCash()"'
-      + ' style="width:90px;text-align:center;background:var(--bg3);border:1.5px solid rgba(212,168,67,.3);border-radius:8px;padding:7px;font-size:15px;font-weight:800;color:var(--g)">'
-      + '<span style="font-size:12px;color:var(--t2)">per $1 USD</span>'
-      + '<button onclick="ClosingReport.saveRate()" class="btn-ghost btn-sm" style="margin-left:auto;color:var(--g);border-color:rgba(212,168,67,.3)">💾 Save</button>'
-      + '</div>'
-
-      // USD bills
+    // ── 3. RATE, FLOAT, HANDED + CASH COUNT ──────────────────────
+    html += '<div class="sec"><div class="sec-title">3. Cash count</div>'
       + '<div class="card card-body" style="margin-bottom:12px">'
-      + '<div style="font-size:11px;font-weight:800;color:var(--g);text-transform:uppercase;letter-spacing:.1em;margin-bottom:12px">🇺🇸 US Dollar Cash</div>'
-      + '<div style="display:grid;grid-template-columns:2fr 2fr 2fr;gap:6px;font-size:10px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;padding-bottom:8px;border-bottom:1px solid var(--bd)">'
-      + '<span>Bill</span><span style="text-align:center">Qty</span><span style="text-align:right">Amount</span></div>'
-      + ClosingReport._usdBills.map(function(b){
-          return '<div style="display:grid;grid-template-columns:2fr 2fr 2fr;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
-            + '<div style="font-size:14px;font-weight:700;color:var(--t1)">$'+b+'</div>'
-            + '<input type="number" id="usd-'+b+'" min="0" placeholder=""'
-            + ' oninput="ClosingReport.calcCash()"'
-            + ' style="text-align:center;background:var(--bg3);border:1.5px solid var(--bd2);border-radius:8px;padding:8px;font-size:15px;font-weight:700;color:var(--t1);-webkit-appearance:none;width:100%">'
-            + '<div id="usd-amt-'+b+'" style="text-align:right;font-size:13px;font-weight:700;color:var(--g);font-family:var(--fm)"></div>'
-            + '</div>';
-        }).join('')
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;margin-top:4px;border-top:2px solid var(--bd2)">'
-      + '<span style="font-size:13px;font-weight:800">TOTAL USD CASH</span>'
-      + '<span id="total-usd" style="font-size:20px;font-weight:900;color:var(--g);font-family:var(--fm)">—</span>'
-      + '</div></div>'
-
-      // LRD bills
-      + '<div class="card card-body" style="margin-bottom:12px">'
-      + '<div style="font-size:11px;font-weight:800;color:var(--in);text-transform:uppercase;letter-spacing:.1em;margin-bottom:12px">🇱🇷 Liberian Dollar Cash</div>'
-      + '<div style="display:grid;grid-template-columns:2fr 2fr 2fr;gap:6px;font-size:10px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;padding-bottom:8px;border-bottom:1px solid var(--bd)">'
-      + '<span>Bill</span><span style="text-align:center">Qty</span><span style="text-align:right">Amount</span></div>'
-      + ClosingReport._lrdBills.map(function(b){
-          return '<div style="display:grid;grid-template-columns:2fr 2fr 2fr;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
-            + '<div style="font-size:14px;font-weight:700;color:var(--t1)">L$'+b+'</div>'
-            + '<input type="number" id="lrd-'+b+'" min="0" placeholder=""'
-            + ' oninput="ClosingReport.calcCash()"'
-            + ' style="text-align:center;background:var(--bg3);border:1.5px solid var(--bd2);border-radius:8px;padding:8px;font-size:15px;font-weight:700;color:var(--t1);-webkit-appearance:none;width:100%">'
-            + '<div id="lrd-amt-'+b+'" style="text-align:right;font-size:13px;font-weight:700;color:var(--in);font-family:var(--fm)"></div>'
-            + '</div>';
-        }).join('')
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;margin-top:4px;border-top:2px solid var(--bd2)">'
-      + '<span style="font-size:13px;font-weight:800">TOTAL LRD CASH</span>'
-      + '<span id="total-lrd" style="font-size:20px;font-weight:900;color:var(--in);font-family:var(--fm)">—</span>'
+      + '<div class="form-row">'
+      + '<div class="fg"><label class="fl">Rate (L$ for US$1)</label><input class="fi" type="number" step="0.01" min="0" id="cl-rate" value="' + Utils.esc(inp.rate) + '" oninput="ClosingReport.onInput()"' + dis + '></div>'
+      + '<div class="fg"><label class="fl">Cash handed to manager / bank (US$)</label><input class="fi" type="number" step="0.01" min="0" id="cl-handed" value="' + Utils.esc(inp.handed) + '" placeholder="0.00" oninput="ClosingReport.onInput()"' + dis + '></div>'
       + '</div>'
-      // LRD converted to USD
-      + '<div style="margin-top:10px;background:var(--inb);border-radius:var(--r8);padding:10px 14px;display:flex;justify-content:space-between;align-items:center">'
-      + '<span style="font-size:12px;color:var(--in)">LRD converted to USD</span>'
-      + '<span id="lrd-usd" style="font-size:15px;font-weight:800;color:var(--in);font-family:var(--fm)">$0.00</span>'
-      + '</div></div>'
-
-      // Combined total cash
-      + '<div class="card card-body" style="background:var(--gb3);border-color:rgba(212,168,67,.25)">'
-      + '<div style="font-size:11px;font-weight:800;color:var(--g);text-transform:uppercase;letter-spacing:.1em;margin-bottom:12px">💰 Total Cash (USD + LRD converted)</div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
-      + '<span style="font-size:13px;color:var(--t2)">USD Cash</span>'
-      + '<span id="comb-usd" style="font-size:14px;font-weight:700;color:var(--g);font-family:var(--fm)">—</span>'
+      + '<div class="form-row">'
+      + '<div class="fg"><label class="fl">Opening float US$</label><input class="fi" type="number" step="0.01" min="0" id="cl-float-usd" value="' + Utils.esc(inp.floatUsd) + '" placeholder="0.00" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
+      + '<div class="fg"><label class="fl">Opening float L$</label><input class="fi" type="number" step="1" min="0" id="cl-float-lrd" value="' + Utils.esc(inp.floatLrd) + '" placeholder="0" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
       + '</div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
-      + '<span style="font-size:13px;color:var(--t2)">LRD Cash (in USD)</span>'
-      + '<span id="comb-lrd" style="font-size:14px;font-weight:700;color:var(--in);font-family:var(--fm)">—</span>'
+      + '<div style="font-size:11px;color:var(--t3)">' + R._floatNote(date, inp, floatLocked) + '</div>'
       + '</div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0 0">'
-      + '<span style="font-size:15px;font-weight:800;color:var(--t1)">TOTAL CASH (USD)</span>'
-      + '<span id="total-cash-usd" style="font-size:22px;font-weight:900;color:var(--g);font-family:var(--fm)">—</span>'
-      + '</div></div></div>'
+      + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">'
+      + R._countCard('usd', 'US$ notes', R._usdBills, inp.usd, inp.usdCoins, dis)
+      + R._countCard('lrd', 'L$ notes', R._lrdBills, inp.lrd, inp.lrdCoins, dis)
+      + '</div></div>';
 
-      // ── 5. RECONCILIATION ─────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">5. Net Profit vs Cash Reconciliation</div>'
-      + '<div class="card card-body">'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--bd)">'
-      + '<span style="font-size:13px;color:var(--t2)">Net Profit Today</span>'
-      + '<span style="font-size:16px;font-weight:800;color:'+(isProfit?'var(--ok)':'var(--er)')+';font-family:var(--fm)">'+Utils.cur(netProfit,cur)+'</span>'
-      + '</div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--bd)">'
-      + '<span style="font-size:13px;color:var(--t2)">Total Cash Counted (USD)</span>'
-      + '<span id="recon-cash" style="font-size:16px;font-weight:800;color:var(--g);font-family:var(--fm)">—</span>'
-      + '</div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0 4px">'
-      + '<span style="font-size:14px;font-weight:800;color:var(--t1)">Difference</span>'
-      + '<span id="recon-diff" style="font-size:20px;font-weight:900;font-family:var(--fm)">—</span>'
-      + '</div>'
-      + '<div id="recon-status" style="margin-top:10px;text-align:center;padding:12px;border-radius:var(--r12);font-size:16px;font-weight:800">Count your cash above</div>'
-      + '<div id="recon-detail" style="display:none;font-size:12px;color:var(--t2);margin-top:8px;padding:8px 10px;background:var(--bg3);border-radius:var(--r8);line-height:1.7"></div>'
-      + ClosingReport._drawerBlock()
-      + '</div></div>'
+    // ── 4. CASH CHECK ────────────────────────────────────────────
+    html += '<div class="sec"><div class="sec-title">4. Cash check</div><div class="card card-body" id="cl-check">' + R._checkHtml(f) + '</div></div>';
 
-      // ── 6. CUSTOMER DEBT ──────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">6. Customer Debt Summary</div>'
-      + '<div class="card card-body">'
-      + ClosingReport._row('New Credit Given Today',    Utils.cur(creditGiven,cur), creditGiven>0?'var(--wa)':'var(--ok)')
-      + ClosingReport._row('Total Outstanding Debt',    Utils.cur(totalDebt,cur),   totalDebt>0?'var(--er)':'var(--ok)')
-      + (totalDebt>0 ? '<div style="font-size:11px;color:var(--wa);margin-top:8px;padding:8px 10px;background:var(--wab);border-radius:var(--r8)">⚠️ Follow up on outstanding debts to improve cash flow.</div>' : '')
-      + '</div></div>'
+    // ── 5. EXPLANATION + CLOSE / APPROVE ─────────────────────────
+    html += '<div class="sec"><div class="sec-title">5. Explanation and handover</div><div class="card card-body">'
+      + '<div class="fg"><label class="fl" id="cl-expl-label">' + R._explLabel(f) + '</label>'
+      + '<textarea class="fi" id="cl-expl" rows="3" oninput="ClosingReport.onInput()" placeholder="e.g. Customer paid L$500 short, will bring it tomorrow"' + dis + '>' + Utils.esc(inp.explanation) + '</textarea></div>'
+      + R._signoff(rec)
+      + R._actions(rec)
+      + '</div></div>';
 
-      // ── FINAL SUMMARY ─────────────────────────────────────────
-      + '<div class="sec"><div class="sec-title">Final Management Summary</div>'
-      + '<div class="card card-body">'
-      + ClosingReport._row('Gross Sales',     Utils.cur(grossSales,cur), 'var(--g)', true)
-      + ClosingReport._row('Total Expenses',  Utils.cur(totalExp,cur),   'var(--er)')
-      + ClosingReport._row('Net Profit',      Utils.cur(netProfit,cur),  isProfit?'var(--ok)':'var(--er)', true)
-      + ClosingReport._row('Profit Margin',   margin+'%',                isProfit?'var(--ok)':'var(--er)')
-      + ClosingReport._row('Cash Counted',    '<span id="sum-cash">Count cash above</span>', 'var(--g)')
-      + ClosingReport._row('Customer Debt',   Utils.cur(totalDebt,cur),  totalDebt>0?'var(--er)':'var(--ok)')
-      + '<div style="margin-top:14px;padding:14px;text-align:center;background:var(--bg3);border-radius:var(--r12);border:1px solid var(--bd)">'
-      + '<div style="font-size:24px;margin-bottom:6px">'+statusIcon+'</div>'
-      + '<div style="font-size:17px;font-weight:800;color:'+statusColor+'">'+statusLabel+'</div>'
-      + '<div style="font-size:12px;color:var(--t2);margin-top:4px">'+fullDate+'</div>'
-      + '</div>'
-      + '</div>'
+    // Sales by staff + scanned receipts
+    html += R._staffScreen(DB.getSales().filter(function(s){ return s.date === date; }), '$');
 
-      // AI Comment
-      + '<div style="margin-top:12px;background:var(--gb3);border:1px solid rgba(212,168,67,.25);border-radius:var(--r14);padding:16px">'
-      + '<div style="font-size:11px;font-weight:800;color:var(--g);text-transform:uppercase;letter-spacing:.1em;margin-bottom:8px">🤖 Accountant Comment</div>'
-      + '<div style="font-size:13px;color:var(--t1);line-height:1.75">'
-      + ClosingReport._autoComment(grossSales,netProfit,totalExp,totalDebt,isProfit,marginN,sales.length,cur)
-      + '</div></div></div>'
+    // For information
+    html += '<div class="sec"><div class="sec-title">Day summary (for information)</div><div class="card card-body">'
+      + R._row('Total sales', R._usd(f.totalSales), 'var(--g)')
+      + R._row('Expenses' + (f.allocDay > 0 ? ' + daily share of fixed costs' : ''), R._usd(f.expensesTotal + (f.allocDay || 0)), 'var(--er)')
+      + R._row('Profit of the day (before cost of goods)', R._usd(f.profit), f.profit >= 0 ? 'var(--ok)' : 'var(--er)', true)
+      + R._row('All customer debt still owed', R._usd(f.debtAll), f.debtAll > 0 ? 'var(--er)' : 'var(--ok)')
+      + '<div style="font-size:11px;color:var(--t3);margin-top:8px">Profit is not used in the cash check: rent and other shared costs do not leave the box.</div>'
+      + '</div></div>';
 
-      + '<div style="height:40px"></div>';
-
-    // Store netProfit for reconciliation
-    ClosingReport._netProfit = netProfit;
-    ClosingReport._cur = cur;
+    html += R._historyHtml(date) + '<div style="height:40px"></div>';
+    pg.innerHTML = html;
   },
 
-  /* ══════════════════════════════════════════════════════════════
-     LIVE CASH CALCULATOR — updates every keystroke
-  ══════════════════════════════════════════════════════════════ */
-  _netProfit: 0,
-  _counted: 0,
+  go: function(date) {
+    if (!date) return;
+    if (date > Utils.today()) { Toast.show('That day has not happened yet', 'err'); date = Utils.today(); }
+    ClosingReport.date = date === Utils.today() ? null : date;
+    ClosingReport.render();
+    window.scrollTo(0, 0);
+  },
 
-  // Cash drawer check: what Cash Accounts says should be in the drawer vs what was counted
-  _drawerBlock: function() {
-    var acc = DB.cashReady() && DB.drawerAccount();
-    if (!acc) return '<div style="margin-top:12px;font-size:12px;color:var(--t3)">Tip: start <a href="#" onclick="Router.go(\'cash\');return false">Cash Accounts</a> to check the drawer against what it should hold.</div>';
-    return '<div style="margin-top:14px;padding-top:10px;border-top:2px solid var(--bd)">'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">'
-      + '<span style="font-size:13px;color:var(--t2)">'+Utils.esc(DB.cashAccountName(acc))+' should have</span>'
-      + '<span id="recon-drawer-exp" style="font-size:16px;font-weight:800;font-family:var(--fm)">'+Utils.cur(DB.cashBalances()[acc]||0, DB.getSettings().currency||'$')+'</span></div>'
-      + '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">'
-      + '<span style="font-size:14px;font-weight:800;color:var(--t1)">Drawer difference</span>'
-      + '<span id="recon-drawer-diff" style="font-size:18px;font-weight:900;font-family:var(--fm)">—</span></div>'
-      + '<button class="btn-ghost btn-sm" id="recon-drawer-btn" style="display:none;margin-top:6px" onclick="ClosingReport.recordDrawer()">Record this difference in Cash Accounts</button>'
+  _floatNote: function(date, inp, locked) {
+    var fs = ClosingReport._floatSource(date);
+    if (!ClosingReport._editable(DB.getClosing(date))) return 'Money in the box when the day started.';
+    if (!fs) return 'Money in the box when the day started. Type it the first time; after that it comes from the previous closing.';
+    var t = 'From: ' + Utils.esc(fs.text) + ' (' + ClosingReport._usd(fs.usd) + (fs.lrd ? ' + ' + ClosingReport._lrd(fs.lrd) : '') + ').';
+    if (locked) t += ' Only a manager can change it.';
+    else if (ClosingReport._r2(inp.floatUsd) !== ClosingReport._r2(fs.usd) || ClosingReport._r2(inp.floatLrd) !== ClosingReport._r2(fs.lrd))
+      t += ' <b style="color:var(--wa)">Changed from that amount.</b>';
+    return t;
+  },
+
+  _countCard: function(cur, title, bills, qty, coins, dis) {
+    var sym = cur === 'usd' ? '$' : 'L$';
+    return '<div class="card card-body">'
+      + '<div style="font-size:11px;font-weight:800;color:' + (cur === 'usd' ? 'var(--g)' : 'var(--in)') + ';text-transform:uppercase;letter-spacing:.1em;margin-bottom:8px">' + title + '</div>'
+      + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;font-size:10px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;padding-bottom:6px;border-bottom:1px solid var(--bd)">'
+      + '<span>Note</span><span style="text-align:center">How many</span><span style="text-align:right">Amount</span></div>'
+      + bills.map(function(b){
+          var v = qty && qty[b] != null ? qty[b] : '';
+          return '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--bd)">'
+            + '<div style="font-size:14px;font-weight:700;color:var(--t1)">' + sym + b + '</div>'
+            + '<input type="number" inputmode="numeric" min="0" step="1" id="cl-' + cur + '-' + b + '" value="' + Utils.esc(v) + '" oninput="ClosingReport.onInput()"' + dis
+            + ' style="text-align:center;background:var(--bg3);border:1.5px solid var(--bd2);border-radius:8px;padding:7px;font-size:15px;font-weight:700;color:var(--t1);width:100%">'
+            + '<div id="cl-' + cur + '-amt-' + b + '" style="text-align:right;font-size:13px;font-weight:700;font-family:var(--fm);color:var(--t2)"></div></div>';
+        }).join('')
+      + '<div style="display:grid;grid-template-columns:1fr 2fr;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
+      + '<div style="font-size:13px;color:var(--t2)">Coins / other</div>'
+      + '<input type="number" step="0.01" min="0" id="cl-' + cur + '-coins" value="' + Utils.esc(coins == null ? '' : coins) + '" placeholder="amount" oninput="ClosingReport.onInput()"' + dis
+      + ' style="text-align:right;background:var(--bg3);border:1.5px solid var(--bd2);border-radius:8px;padding:7px;font-size:14px;font-weight:700;color:var(--t1);width:100%"></div>'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px">'
+      + '<span style="font-size:13px;font-weight:800">TOTAL</span>'
+      + '<span id="cl-' + cur + '-total" style="font-size:19px;font-weight:900;font-family:var(--fm);color:' + (cur === 'usd' ? 'var(--g)' : 'var(--in)') + '">—</span></div>'
+      + (cur === 'lrd' ? '<div id="cl-lrd-inusd" style="text-align:right;font-size:12px;color:var(--in);margin-top:2px"></div>' : '')
       + '</div>';
   },
-  _drawerCalc: function(counted) {
-    ClosingReport._counted = counted;
-    var el = Utils.get('recon-drawer-diff'), btn = Utils.get('recon-drawer-btn');
-    if (!el) return;
-    var acc = DB.drawerAccount(), exp = DB.cashBalances()[acc] || 0;
-    if (!counted) { el.textContent = '—'; el.style.color = ''; if (btn) btn.style.display = 'none'; return; }
-    var diff = Math.round((counted - exp) * 100) / 100;
-    el.textContent = diff === 0 ? 'Matches ✓' : (diff > 0 ? 'Over +' : 'Short −') + '$' + Math.abs(diff).toFixed(2);
-    el.style.color = Math.abs(diff) <= 0.5 ? 'var(--ok)' : diff > 0 ? 'var(--wa)' : 'var(--er)';
-    if (btn) btn.style.display = diff === 0 ? 'none' : '';
-  },
-  recordDrawer: function() {
-    var acc = DB.drawerAccount(), exp = DB.cashBalances()[acc] || 0;
-    var diff = Math.round((ClosingReport._counted - exp) * 100) / 100;
-    if (!diff) return;
-    if (!confirm('Record ' + (diff < 0 ? 'a shortage of $' : 'an overage of $') + Math.abs(diff).toFixed(2) + ' in ' + DB.cashAccountName(acc) + '? Its balance will then match your count.')) return;
-    DB.addCashEntry({ type: 'adjustment', account: acc, amount: diff, date: Utils.today(), note: 'Daily closing count' });
-    var e = Utils.get('recon-drawer-exp'); if (e) e.textContent = Utils.cur(DB.cashBalances()[acc] || 0, DB.getSettings().currency || '$');
-    ClosingReport._drawerCalc(ClosingReport._counted);
-    Toast.show('Difference recorded ✓', 'ok');
-  },
-  _cur: '$',
 
-  calcCash: function() {
-    var rate = parseFloat((Utils.get('cl-rate')||{value:'198'}).value) || 198;
-
-    // Count USD
-    var usdTotal = 0;
-    ClosingReport._usdBills.forEach(function(b){
-      var inp = Utils.get('usd-'+b);
-      var qty = inp && inp.value.trim() !== '' ? (parseInt(inp.value)||0) : 0;
-      var amt = qty * b;
-      usdTotal += amt;
-      var el = Utils.get('usd-amt-'+b);
-      if (el) el.textContent = qty > 0 ? '$'+amt.toFixed(2) : '';
+  _checkHtml: function(f) {
+    var R = ClosingReport;
+    var line = function(label, val, opts) {
+      opts = opts || {};
+      return '<div style="display:flex;justify-content:space-between;gap:10px;padding:' + (opts.big ? '10px' : '7px') + ' 0;border-bottom:1px solid var(--bd)' + (opts.top ? ';border-top:2px solid var(--bd2)' : '') + '">'
+        + '<span style="font-size:13px;color:' + (opts.strong ? 'var(--t1);font-weight:800' : 'var(--t2)') + '">' + label + '</span>'
+        + '<span style="font-size:' + (opts.big ? '17px' : '13.5px') + ';font-weight:' + (opts.strong ? '900' : '700') + ';font-family:var(--fm);color:' + (opts.color || 'var(--t1)') + ';white-space:nowrap">' + val + '</span></div>';
+    };
+    var h = line('Opening float' + (f.floatLrd ? ' (L$ at ' + f.rate + ')' : ''), R._usd(f.floatTotal));
+    (f.lines || []).forEach(function(l){
+      h += line((l.amount >= 0 ? '+ ' : '− ') + Utils.esc(l.label) + (l.count > 1 ? ' <span style="color:var(--t3)">(' + l.count + ')</span>' : ''),
+        R._usd(Math.abs(l.amount)), { color: l.amount >= 0 ? 'var(--ok)' : 'var(--er)' });
     });
-
-    // Count LRD
-    var lrdTotal = 0;
-    ClosingReport._lrdBills.forEach(function(b){
-      var inp = Utils.get('lrd-'+b);
-      var qty = inp && inp.value.trim() !== '' ? (parseInt(inp.value)||0) : 0;
-      var amt = qty * b;
-      lrdTotal += amt;
-      var el = Utils.get('lrd-amt-'+b);
-      if (el) el.textContent = qty > 0 ? 'L$'+amt.toFixed(2) : '';
-    });
-
-    // Convert LRD to USD
-    var lrdInUsd    = rate > 0 ? lrdTotal / rate : 0;
-    var totalCashUsd = usdTotal + lrdInUsd;
-
-    // Update totals
-    var fmt = function(n){ return '$'+n.toFixed(2); };
-    var fmtL= function(n){ return 'L$'+n.toFixed(2); };
-
-    var totalUsdEl = Utils.get('total-usd');
-    var totalLrdEl = Utils.get('total-lrd');
-    var lrdUsdEl   = Utils.get('lrd-usd');
-    var combUsdEl  = Utils.get('comb-usd');
-    var combLrdEl  = Utils.get('comb-lrd');
-    var totalCashEl= Utils.get('total-cash-usd');
-    var reconCash  = Utils.get('recon-cash');
-    var sumCash    = Utils.get('sum-cash');
-
-    if (totalUsdEl) totalUsdEl.textContent = usdTotal > 0   ? fmt(usdTotal)    : '—';
-    if (totalLrdEl) totalLrdEl.textContent = lrdTotal > 0   ? fmtL(lrdTotal)   : '—';
-    if (lrdUsdEl)   lrdUsdEl.textContent   = lrdTotal > 0   ? fmt(lrdInUsd)    : '$0.00';
-    if (combUsdEl)  combUsdEl.textContent  = usdTotal > 0   ? fmt(usdTotal)    : '—';
-    if (combLrdEl)  combLrdEl.textContent  = lrdTotal > 0   ? fmt(lrdInUsd)    : '—';
-    if (totalCashEl)totalCashEl.textContent= totalCashUsd > 0 ? fmt(totalCashUsd) : '—';
-    if (reconCash)  reconCash.textContent  = totalCashUsd > 0 ? fmt(totalCashUsd) : '—';
-    if (sumCash)    sumCash.textContent    = totalCashUsd > 0 ? fmt(totalCashUsd) : 'Count cash above';
-    ClosingReport._drawerCalc(Math.round(totalCashUsd * 100) / 100);
-
-    // ── Reconciliation comparison ────────────────────────────────
-    var net  = ClosingReport._netProfit;
-    var diff = totalCashUsd - net;
-    var cur  = ClosingReport._cur;
-
-    var reconDiff   = Utils.get('recon-diff');
-    var reconStatus = Utils.get('recon-status');
-    var reconDetail = Utils.get('recon-detail');
-
-    if (totalCashUsd === 0 && usdTotal === 0 && lrdTotal === 0) {
-      if (reconDiff)   reconDiff.textContent   = '—';
-      if (reconStatus) { reconStatus.textContent='Count your cash above'; reconStatus.style.background='var(--bg3)'; reconStatus.style.color='var(--t3)'; }
-      if (reconDetail) reconDetail.style.display='none';
-      return;
-    }
-
-    var diffAbs = Math.abs(diff);
-    var tolerance = 0.50; // $0.50 tolerance for rounding
-
-    if (reconDiff) {
-      reconDiff.textContent = (diff >= 0 ? '+' : '-') + '$' + diffAbs.toFixed(2);
-      reconDiff.style.color = Math.abs(diff) <= tolerance ? 'var(--ok)' : diff > 0 ? 'var(--wa)' : 'var(--er)';
-    }
-
-    var msg, bg, detailMsg;
-    if (Math.abs(diff) <= tolerance) {
-      msg       = '✅ BALANCED';
-      bg        = 'var(--okb)';
-      detailMsg = 'Cash counted matches net profit perfectly. All transactions are accounted for.';
-    } else if (diff > 0) {
-      msg       = '⚠️ OVER  +$' + diffAbs.toFixed(2);
-      bg        = 'var(--wab)';
-      detailMsg = 'Cash counted is $'+diffAbs.toFixed(2)+' MORE than net profit. Check for: unrecorded expenses, advance payments, or counting errors.';
-    } else {
-      msg       = '❌ SHORT  −$' + diffAbs.toFixed(2);
-      bg        = 'var(--erb)';
-      detailMsg = 'Cash counted is $'+diffAbs.toFixed(2)+' LESS than net profit. Check for: unrecorded sales, petty cash used, or theft/loss.';
-    }
-
-    if (reconStatus) {
-      reconStatus.textContent  = msg;
-      reconStatus.style.background = bg;
-      reconStatus.style.color  = Math.abs(diff)<=tolerance ? 'var(--ok)' : diff>0 ? 'var(--wa)' : 'var(--er)';
-    }
-    if (reconDetail) {
-      reconDetail.textContent    = 'Net Profit: '+Utils.cur(net,cur)+'  |  Cash Counted: $'+totalCashUsd.toFixed(2)+'  |  '+detailMsg;
-      reconDetail.style.display  = 'block';
-    }
+    if (!(f.lines || []).length) h += line('No cash came in or went out of the box today', '—', { color: 'var(--t3)' });
+    if (f.handed) h += line('− Cash handed to manager / bank', R._usd(f.handed), { color: 'var(--er)' });
+    h += line('Cash that should be in the box', R._usd(f.expected), { strong: true, top: true });
+    h += line('Cash counted (US$ + L$ at ' + (f.rate || '—') + ')', f.hasCount ? R._usd(f.counted) : '—', { strong: true });
+    h += line('Difference (counted − expected)', f.hasCount ? R._signed(f.diff) : '—', { big: true, strong: true, color: R._resColor(f.result) });
+    var bg = f.result === 'BALANCED' ? 'var(--okb)' : f.result === 'OVER' ? 'var(--wab)' : f.result ? 'var(--erb)' : 'var(--bg3)';
+    var txt = !f.result ? 'Count the box above' : f.result === 'BALANCED' ? '✅ BALANCED' : f.result === 'NO RATE' ? 'Enter the rate'
+      : (f.result === 'SHORT' ? '❌ SHORT ' : '⚠️ OVER ') + Utils.cur(Math.abs(f.diff), '$');
+    h += '<div style="margin-top:12px;text-align:center;padding:12px;border-radius:var(--r12);font-size:17px;font-weight:900;background:' + bg + ';color:' + R._resColor(f.result) + '">' + txt + '</div>';
+    if (f.result === 'SHORT' || f.result === 'OVER')
+      h += '<div style="font-size:12px;color:var(--t2);margin-top:8px;line-height:1.6">Check for a sale, expense or debt payment not entered, a wrong payment method, or a counting mistake. '
+        + 'Explain below and tell the Manager or Assistant Manager the same day.</div>';
+    h += '<div style="font-size:11px;color:var(--t3);margin-top:8px">Mobile Money, bank, cheque and credit sales are not in the box, so they are left out. Payments come from the Sales, Customers, Expenses, Salary and Cash Accounts pages.</div>';
+    return h;
+  },
+  _resColor: function(r) { return r === 'BALANCED' ? 'var(--ok)' : r === 'OVER' ? 'var(--wa)' : r ? 'var(--er)' : 'var(--t3)'; },
+  _explLabel: function(f) {
+    return (f.result === 'SHORT' || f.result === 'OVER') ? 'Explanation <span style="color:var(--er)">* needed: the box is ' + f.result.toLowerCase() + '</span>' : 'Note (optional)';
   },
 
-  saveRate: function() {
-    var rate = parseFloat((Utils.get('cl-rate')||{value:'198'}).value)||198;
-    var s = DB.getSettings();
-    s.lrdRate = rate;
-    DB.saveSettings(s);
-    Toast.show('Exchange rate saved: L$'+rate+' = $1 ✓', 'ok');
+  // Live update while typing: totals and cash check only (inputs are not redrawn)
+  onInput: function() {
+    var R = ClosingReport, date = R._day();
+    var inp = R._readInputs();
+    R._setDraft(date, inp);
+    var f = R.compute(date, inp, R._id(date));
+    R._f = f;
+    R._paintCount(inp, f);
+    var c = Utils.get('cl-check'); if (c) c.innerHTML = R._checkHtml(f);
+    var l = Utils.get('cl-expl-label'); if (l) l.innerHTML = R._explLabel(f);
+  },
+  _paintCount: function(inp, f) {
+    var R = ClosingReport, n = R._num;
+    R._usdBills.forEach(function(b){ var e = Utils.get('cl-usd-amt-' + b); if (e) e.textContent = n(inp.usd[b]) ? R._usd(n(inp.usd[b]) * b) : ''; });
+    R._lrdBills.forEach(function(b){ var e = Utils.get('cl-lrd-amt-' + b); if (e) e.textContent = n(inp.lrd[b]) ? R._lrd(n(inp.lrd[b]) * b) : ''; });
+    var t = Utils.get('cl-usd-total'); if (t) t.textContent = f.countUsd ? R._usd(f.countUsd) : '—';
+    t = Utils.get('cl-lrd-total'); if (t) t.textContent = f.countLrd ? R._lrd(f.countLrd) : '—';
+    t = Utils.get('cl-lrd-inusd'); if (t) t.textContent = f.countLrd ? '= ' + R._usd(f.lrdInUsd) + ' at ' + f.rate : '';
   },
 
   /* ══════════════════════════════════════════════════════════════
-     PRINT
+     STATUS, SIGN-OFF AND ACTIONS
+  ══════════════════════════════════════════════════════════════ */
+  _statusBanner: function(rec, live) {
+    var R = ClosingReport;
+    if (!rec) return '';
+    var s = rec.status, b, c, t;
+    if (s === 'approved') { b = 'var(--okb)'; c = 'var(--ok)'; t = '✅ Closed and approved — this day is locked'; }
+    else if (s === 'closed') { b = 'var(--inb)'; c = 'var(--in)'; t = '🔒 Closed — waiting for a manager to approve'; }
+    else { b = 'var(--wab)'; c = 'var(--wa)'; t = '✏️ Reopened by a manager — correct it and close it again'; }
+    var h = '<div class="sec"><div style="padding:12px 14px;border-radius:var(--r12);background:' + b + ';color:' + c + ';font-weight:800;font-size:14px">' + t + '</div>';
+    if (s !== 'open' && rec.figures) {
+      var sf = rec.figures, moved = [];
+      if (Math.abs(live.totalSales - sf.totalSales) > 0.005) moved.push('total sales ' + R._usd(sf.totalSales) + ' → ' + R._usd(live.totalSales));
+      if (Math.abs(live.expected - sf.expected) > 0.005) moved.push('cash expected ' + R._usd(sf.expected) + ' → ' + R._usd(live.expected));
+      if (Math.abs(live.expensesTotal - sf.expensesTotal) > 0.005) moved.push('expenses ' + R._usd(sf.expensesTotal) + ' → ' + R._usd(live.expensesTotal));
+      if (moved.length) h += '<div style="margin-top:8px;padding:10px 12px;background:var(--erb);border:1px solid var(--erbd);border-radius:var(--r8);font-size:12.5px;color:var(--er);line-height:1.5">'
+        + '⚠️ Records for this day changed after it was closed: ' + moved.join('; ') + '. The report shows the figures saved at closing.'
+        + (R._canApprove() ? ' Reopen it to close again with the new figures.' : '') + '</div>';
+    }
+    return h + '</div>';
+  },
+
+  _signoff: function(rec) {
+    if (!rec) return '';
+    var t = function(iso) { return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; };
+    var h = '<div style="margin:6px 0 4px;font-size:12.5px;color:var(--t2);line-height:1.8">';
+    if (rec.closedBy) h += 'Closed by <b style="color:var(--t1)">' + Utils.esc(rec.closedBy) + '</b> · ' + t(rec.closedAt) + '<br>';
+    if (rec.approvedBy) h += 'Approved by <b style="color:var(--t1)">' + Utils.esc(rec.approvedBy) + '</b> · ' + t(rec.approvedAt)
+      + (rec.approveNote ? ' — “' + Utils.esc(rec.approveNote) + '”' : '') + '<br>';
+    (rec.history || []).filter(function(x){ return x.action === 'reopened'; }).forEach(function(x){
+      h += 'Reopened by ' + Utils.esc(x.by) + ' · ' + t(x.at) + (x.reason ? ' — “' + Utils.esc(x.reason) + '”' : '') + '<br>';
+    });
+    return h + '</div>';
+  },
+
+  _actions: function(rec) {
+    var R = ClosingReport, h = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">';
+    if (R._editable(rec)) {
+      h += '<button class="btn-primary" style="flex:1;min-width:180px" onclick="ClosingReport.closeDay()">🔒 Close the day</button>';
+      h += '</div><div style="font-size:11px;color:var(--t3);margin-top:6px">Closing saves the day and locks it. Only a manager can reopen it.</div>';
+      return h;
+    }
+    if (R._canApprove()) {
+      if (rec.status === 'closed') h += '<button class="btn-primary" style="flex:1;min-width:160px" onclick="ClosingReport.approve()">✅ Approve</button>';
+      h += '<button class="btn-ghost" onclick="ClosingReport.reopen()">✏️ Reopen</button>';
+    } else if (rec.status === 'closed') {
+      h += '<div style="font-size:12px;color:var(--t3)">A manager will check and approve this day.</div>';
+    }
+    return h + '</div>';
+  },
+
+  closeDay: function() {
+    var R = ClosingReport, date = R._day();
+    if (date > Utils.today()) { Toast.show('That day has not happened yet', 'err'); return; }
+    var rec = DB.getClosing(date);
+    if (!R._editable(rec)) { Toast.show('This day is already closed', 'err'); return; }
+    var inp = R._readInputs();
+    var f = R.compute(date, inp, R._id(date));
+    if (!(f.rate > 0)) { Toast.show('Enter the rate', 'err'); return; }
+    if (!f.hasCount) { Toast.show('Count the cash in the box first (type 0 if it is empty)', 'err'); return; }
+    if ((f.result === 'SHORT' || f.result === 'OVER') && !String(inp.explanation || '').trim()) {
+      Toast.show('The box is ' + f.result.toLowerCase() + ': write an explanation', 'err');
+      var e = Utils.get('cl-expl'); if (e) e.focus();
+      return;
+    }
+    Modal.open({
+      title: '🔒 Close ' + Utils.date(date) + '?', barColor: R._resColor(f.result),
+      body: '<div style="font-size:13px;color:var(--t2);line-height:1.7">'
+        + 'Cash that should be in the box: <b style="color:var(--t1)">' + R._usd(f.expected) + '</b><br>'
+        + 'Cash counted: <b style="color:var(--t1)">' + R._usd(f.counted) + '</b><br>'
+        + 'Result: <b style="color:' + R._resColor(f.result) + '">' + f.result + (f.result !== 'BALANCED' ? ' ' + Utils.cur(Math.abs(f.diff), '$') : '') + '</b></div>'
+        + '<div style="font-size:12px;color:var(--t3);margin-top:10px">After closing, the day is locked. Only a manager can reopen it.'
+        + (DB.cashReady() ? ' Cash Accounts will be updated so the drawer matches this count.' : '') + '</div>',
+      footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+        + '<button class="btn-primary" style="flex:1" onclick="ClosingReport._doClose()">Close the day</button>',
+    });
+  },
+
+  _doClose: function() {
+    var R = ClosingReport, date = R._day(), id = R._id(date);
+    var rec = DB.getClosing(date) || {};
+    if (!R._editable(DB.getClosing(date))) { Modal.close(); return; }
+    var inp = R._readInputs();
+    var f = R.compute(date, inp, id);
+    var now = new Date().toISOString(), who = R._user();
+    var out = {
+      date: date, status: 'closed', rate: f.rate,
+      float: { usd: f.floatUsd, lrd: f.floatLrd, from: inp.floatFrom || '' },
+      handed: f.handed,
+      counts: { usd: inp.usd, lrd: inp.lrd, usdCoins: inp.usdCoins, lrdCoins: inp.lrdCoins },
+      explanation: String(inp.explanation || '').trim(),
+      figures: f,
+      cashier: who, closedBy: who, closedAt: now,
+      approvedBy: '', approvedAt: '', approveNote: '',
+      history: (rec.history || []).concat([{ action: 'closed', by: who, at: now, result: f.result, diff: f.diff }]),
+    };
+    // Cash Accounts: record what left the drawer and make its balance match the count
+    R._clearEntries(id);
+    if (DB.cashReady() && date >= DB.cashStart()) {
+      var acc = DB.drawerAccount();
+      if (acc) {
+        if (f.handed > 0) DB.addCashEntry({ type: 'paid_out', account: acc, amount: f.handed, date: date, label: 'Handed to manager / bank', note: 'Daily closing', closingId: id });
+        var adj = R._r2(f.counted - (DB.cashBalances(date)[acc] || 0));
+        if (adj) DB.addCashEntry({ type: 'adjustment', account: acc, amount: adj, date: date, note: 'Daily closing count', closingId: id });
+      }
+    }
+    DB.saveClosing(out);
+    R._dropDraft(date);
+    Modal.close();
+    Toast.show('Day closed ✓ ' + f.result, f.result === 'BALANCED' ? 'ok' : 'warn');
+    R.render();
+  },
+
+  _clearEntries: function(id) {
+    DB.closingEntries(id).forEach(function(e){ DB.deleteCashEntry(e.id); });
+  },
+
+  approve: function() {
+    var R = ClosingReport;
+    if (!R._canApprove()) { Toast.show('Only a manager can approve', 'err'); return; }
+    Modal.open({
+      title: '✅ Approve ' + Utils.date(R._day()) + '?', barColor: 'var(--ok)',
+      body: '<div class="fg"><label class="fl">Comment (optional)</label><input class="fi" id="cl-appr-note" placeholder="e.g. Checked the box with the cashier"></div>',
+      footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+        + '<button class="btn-primary" style="flex:1" onclick="ClosingReport._doApprove()">Approve</button>',
+    });
+  },
+  _doApprove: function() {
+    var R = ClosingReport, rec = DB.getClosing(R._day());
+    if (!rec || rec.status !== 'closed' || !R._canApprove()) { Modal.close(); return; }
+    var now = new Date().toISOString(), who = R._user(), note = Utils.val('cl-appr-note');
+    rec = Object.assign({}, rec, { status: 'approved', approvedBy: who, approvedAt: now, approveNote: note,
+      history: (rec.history || []).concat([{ action: 'approved', by: who, at: now, reason: note }]) });
+    DB.saveClosing(rec);
+    Modal.close(); Toast.show('Day approved ✓', 'ok'); R.render();
+  },
+
+  reopen: function() {
+    var R = ClosingReport;
+    if (!R._canApprove()) { Toast.show('Only a manager can reopen a day', 'err'); return; }
+    Modal.open({
+      title: '✏️ Reopen ' + Utils.date(R._day()) + '?', barColor: 'var(--wa)',
+      body: '<div style="font-size:13px;color:var(--t2);margin-bottom:10px">The cashier can then correct the count and close it again. The reason is kept with the day.</div>'
+        + '<div class="fg"><label class="fl">Reason *</label><input class="fi" id="cl-reopen-why" placeholder="e.g. A sale was entered after closing"></div>',
+      footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+        + '<button class="btn-primary" style="flex:1" onclick="ClosingReport._doReopen()">Reopen</button>',
+    });
+  },
+  _doReopen: function() {
+    var R = ClosingReport, date = R._day(), rec = DB.getClosing(date);
+    var why = Utils.val('cl-reopen-why');
+    if (!why) { Toast.show('Write the reason', 'err'); return; }
+    if (!rec || !R._canApprove()) { Modal.close(); return; }
+    var now = new Date().toISOString(), who = R._user();
+    R._clearEntries(R._id(date));
+    R._dropDraft(date);
+    rec = Object.assign({}, rec, { status: 'open', approvedBy: '', approvedAt: '', approveNote: '',
+      history: (rec.history || []).concat([{ action: 'reopened', by: who, at: now, reason: why }]) });
+    DB.saveClosing(rec);
+    Modal.close(); Toast.show('Day reopened', 'ok'); R.render();
+  },
+
+  /* ══════════════════════════════════════════════════════════════
+     SAVED DAYS
+  ══════════════════════════════════════════════════════════════ */
+  _historyHtml: function(current) {
+    var R = ClosingReport, list = DB.getClosings().slice(0, 31);
+    if (!list.length) return '';
+    return '<div class="sec"><div class="sec-title">Saved days</div><div class="card" style="overflow-x:auto">'
+      + '<table style="width:100%;border-collapse:collapse"><thead><tr>'
+      + ['Date', 'Sales', 'Expected', 'Counted', 'Difference', 'Status'].map(function(h, i){
+          return '<th style="padding:9px 10px;font-size:10.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em;text-align:' + (i && i < 5 ? 'right' : 'left') + '">' + h + '</th>';
+        }).join('') + '</tr></thead><tbody>'
+      + list.map(function(c){
+          var f = c.figures || {}, td = 'padding:9px 10px;font-size:12.5px;border-top:1px solid var(--bd);font-family:var(--fm);text-align:right;white-space:nowrap';
+          var st = c.status === 'approved' ? '<span style="color:var(--ok)">Approved</span>' : c.status === 'closed' ? '<span style="color:var(--in)">Closed</span>' : '<span style="color:var(--wa)">Reopened</span>';
+          return '<tr style="cursor:pointer' + (c.date === current ? ';background:var(--bg3)' : '') + '" onclick="ClosingReport.go(\'' + c.date + '\')">'
+            + '<td style="' + td + ';text-align:left;font-family:inherit;color:var(--t1);font-weight:600">' + Utils.date(c.date) + '</td>'
+            + '<td style="' + td + '">' + R._usd(f.totalSales) + '</td><td style="' + td + '">' + R._usd(f.expected) + '</td>'
+            + '<td style="' + td + '">' + R._usd(f.counted) + '</td>'
+            + '<td style="' + td + ';font-weight:800;color:' + R._resColor(f.result) + '">' + (f.result === 'BALANCED' ? 'Balanced' : R._signed(f.diff)) + '</td>'
+            + '<td style="' + td + ';text-align:left;font-family:inherit">' + st + '</td></tr>';
+        }).join('')
+      + '</tbody></table></div></div>';
+  },
+
+  /* ══════════════════════════════════════════════════════════════
+     PRINT (same sections as the cashier report)
   ══════════════════════════════════════════════════════════════ */
   print: function() {
-    var d        = Utils.today();
-    var dateObj  = new Date(d+'T12:00:00');
-    var fullDate = dateObj.toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
-    var settings = DB.getSettings();
-    var cur      = settings.currency || '$';
-    var bizName  = settings.bizName  || 'SmartStock Pro';
-    var bizAddr  = settings.bizAddress|| '';
-    var bizPhone = settings.bizPhone  || '';
-    var bizLogo  = settings.bizLogo   || '';
-    var user     = Auth.currentUser   || {};
-    var userName = user.name || user.username || '';
-    var now      = new Date();
-    var timeStr  = now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
-    var rate     = parseFloat((Utils.get('cl-rate')||{value:settings.lrdRate||'198'}).value)||198;
-
-    var sales    = DB.getSales().filter(function(s){ return s.date===d; });
-    var expenses = DB.getExpenses().filter(function(e){ return e.date===d; });
-    var allocs   = DB.getAllocatedDaily ? DB.getAllocatedDaily() : [];
-    var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); },0);
-    var allSales = DB.getSales();
-
-    var grossSales = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); },0);
-    var manExp     = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); },0);
-    var totalExp   = manExp + allocDay;
-    var netProfit  = grossSales - totalExp;
-    var margin     = grossSales>0 ? (netProfit/grossSales*100).toFixed(1) : '0.0';
-    var isProfit   = netProfit >= 0;
-    var marginN    = parseFloat(margin);
-
-    var payMethods = {};
-    sales.forEach(function(s){ var m=s.payment||'Cash'; payMethods[m]=(payMethods[m]||0)+(parseFloat(s.total)||0); });
-    var expCats = {};
-    expenses.forEach(function(e){ expCats[e.category]=(expCats[e.category]||0)+(parseFloat(e.amount)||0); });
-    var creditGiven = sales.filter(function(s){ return s.status!=='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
-    var totalDebt   = allSales.filter(function(s){ return s.status!=='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
-
-    // Get counted cash from inputs
-    var usdTotal = 0;
-    ClosingReport._usdBills.forEach(function(b){
-      var el = Utils.get('usd-'+b);
-      usdTotal += (el && el.value.trim()!=='' ? parseInt(el.value)||0 : 0)*b;
-    });
-    var lrdTotal = 0;
-    ClosingReport._lrdBills.forEach(function(b){
-      var el = Utils.get('lrd-'+b);
-      lrdTotal += (el && el.value.trim()!=='' ? parseInt(el.value)||0 : 0)*b;
-    });
-    var lrdInUsd     = rate>0 ? lrdTotal/rate : 0;
-    var totalCashUsd = usdTotal + lrdInUsd;
-    var diff         = totalCashUsd - netProfit;
-    var diffAbs      = Math.abs(diff);
-    var tolerance    = 0.50;
-    var reconMsg     = Math.abs(diff)<=tolerance ? 'BALANCED' : diff>0 ? 'OVER +$'+diffAbs.toFixed(2) : 'SHORT −$'+diffAbs.toFixed(2);
-
-    var statusIcon = isProfit&&marginN>=20?'🟢':isProfit&&marginN>=5?'🟡':'🔴';
-    var statusLabel= isProfit&&marginN>=20?'EXCELLENT':isProfit&&marginN>=5?'FAIR':'NEEDS ATTENTION';
-
-    var logoHtml = bizLogo ? '<img src="'+bizLogo+'" style="width:60px;height:60px;object-fit:contain;border-radius:8px">' : '';
-
-    // Build cash count table rows
-    var usdRows = ClosingReport._usdBills.map(function(b){
-      var el  = Utils.get('usd-'+b);
-      var qty = el && el.value.trim()!=='' ? parseInt(el.value)||0 : 0;
-      return qty>0 ? '<tr><td>$'+b+'</td><td style="text-align:center">'+qty+'</td><td style="text-align:right;font-weight:700">$'+(qty*b).toFixed(2)+'</td></tr>' : '';
-    }).join('');
-    var lrdRows = ClosingReport._lrdBills.map(function(b){
-      var el  = Utils.get('lrd-'+b);
-      var qty = el && el.value.trim()!=='' ? parseInt(el.value)||0 : 0;
-      return qty>0 ? '<tr><td>L$'+b+'</td><td style="text-align:center">'+qty+'</td><td style="text-align:right;font-weight:700">L$'+(qty*b).toFixed(2)+'</td></tr>' : '';
-    }).join('');
-
-    var reconColor = Math.abs(diff)<=tolerance?'#16a34a':diff>0?'#d97706':'#dc2626';
-    var reconBg    = Math.abs(diff)<=tolerance?'#d1fae5':diff>0?'#fef3c7':'#fee2e2';
+    var R = ClosingReport, date = R._day(), rec = DB.getClosing(date);
+    var inp = R._editable(rec) ? R._readInputs() : R._inputsFrom(rec);
+    var f = (!R._editable(rec) && rec.figures) ? rec.figures : R.compute(date, inp, R._id(date));
+    var s = DB.getSettings(), bizName = s.bizName || 'SmartStock Pro';
+    var logo = s.bizLogo ? '<img src="' + s.bizLogo + '" style="width:56px;height:56px;object-fit:contain;border-radius:8px">' : '';
+    var col = f.result === 'BALANCED' ? '#16a34a' : f.result === 'OVER' ? '#d97706' : '#dc2626';
+    var bg = f.result === 'BALANCED' ? '#d1fae5' : f.result === 'OVER' ? '#fef3c7' : '#fee2e2';
+    var n = R._num;
+    var tr = function(a, b, st) { return '<tr' + (st ? ' style="' + st + '"' : '') + '><td>' + a + '</td><td class="r">' + b + '</td></tr>'; };
+    var status = !rec ? 'Not closed yet (draft)' : rec.status === 'approved' ? 'Closed and approved' : rec.status === 'closed' ? 'Closed, waiting for approval' : 'Reopened';
+    var t = function(iso) { return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; };
 
     var css = '*{margin:0;padding:0;box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}'
-      + 'body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111;background:#fff}'
-      + '.page{max-width:210mm;margin:0 auto;padding:14mm}'
-      + 'h2{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.1em;border-bottom:2px solid #111;padding-bottom:4px;margin:18px 0 10px;color:#333}'
-      + 'table{width:100%;border-collapse:collapse;margin-bottom:12px}'
-      + 'th{background:#111;color:#fff;padding:7px 10px;font-size:10px;font-weight:700;text-transform:uppercase}'
-      + 'td{padding:7px 10px;border-bottom:1px solid #e5e7eb;font-size:12px}'
-      + '.tr{background:#f9fafb}'
-      + '.sr{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #e5e7eb}'
-      + '.hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #111;padding-bottom:14px;margin-bottom:18px}'
-      + '.recon-box{padding:16px;border-radius:8px;text-align:center;margin:12px 0}'
-      + '.footer{text-align:center;font-size:10px;color:#888;margin-top:24px;border-top:1px solid #e5e7eb;padding-top:12px}'
-      + '.sig-line{display:flex;gap:20px;margin-top:30px}'
-      + '.sig{flex:1;border-top:1px solid #333;padding-top:6px;font-size:11px;color:#555}'
-      + '@media print{@page{size:A4;margin:10mm}.page{padding:0}}';
+      + 'body{font-family:Arial,Helvetica,sans-serif;font-size:11.5px;color:#111;background:#fff}'
+      + '.page{max-width:210mm;margin:0 auto;padding:12mm}'
+      + 'h2{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;border-bottom:2px solid #111;padding-bottom:3px;margin:14px 0 8px}'
+      + 'table{width:100%;border-collapse:collapse;margin-bottom:8px}th{background:#111;color:#fff;padding:5px 8px;font-size:10px;text-align:left}'
+      + 'td{padding:5px 8px;border-bottom:1px solid #e5e7eb}.r{text-align:right}.tot td{font-weight:800;border-top:2px solid #111}'
+      + '.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.hdr{display:flex;justify-content:space-between;border-bottom:3px solid #111;padding-bottom:10px;margin-bottom:10px}'
+      + '.sig{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:22px}.sig div{border-top:1px solid #333;padding-top:5px;font-size:10.5px;color:#444}'
+      + '@media print{@page{size:A4;margin:8mm}.page{padding:0}}';
 
-    var html = '<!DOCTYPE html><html><head><meta charset="UTF-8">'
-      + '<title>Daily Closing — '+Utils.esc(bizName)+'</title><style>'+css+'</style></head><body>'
-      + '<div class="page">'
+    var html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Cashier Daily Report — ' + Utils.esc(bizName) + ' — ' + date + '</title><style>' + css + '</style></head><body><div class="page">'
+      + '<div class="hdr"><div style="display:flex;gap:12px">' + logo + '<div><div style="font-size:20px;font-weight:900">' + Utils.esc(bizName) + '</div>'
+      + '<div style="font-size:12px;font-weight:800;margin-top:4px;text-transform:uppercase;letter-spacing:.06em">Cashier Daily Report</div>'
+      + '<div style="font-size:11px;color:#555">' + R._fullDate(date) + ' · Rate L$' + f.rate + ' = US$1</div></div></div>'
+      + '<div style="text-align:right;font-size:10.5px;color:#444;line-height:1.6">Cashier: ' + Utils.esc((rec && rec.cashier) || R._user()) + '<br>' + status + '</div></div>'
 
-      // Header
-      + '<div class="hdr">'
-      + '<div style="display:flex;gap:14px;align-items:flex-start">'+logoHtml
-      + '<div><div style="font-size:22px;font-weight:900">'+Utils.esc(bizName)+'</div>'
-      + (bizAddr?'<div style="font-size:10px;color:#555;margin-top:2px">📍 '+Utils.esc(bizAddr)+'</div>':'')
-      + (bizPhone?'<div style="font-size:10px;color:#555;margin-top:2px">📞 '+Utils.esc(bizPhone)+'</div>':'')
-      + '<div style="font-size:13px;font-weight:800;margin-top:6px;text-transform:uppercase;letter-spacing:.06em">Daily Closing Report</div>'
-      + '<div style="font-size:11px;color:#555">'+fullDate+'</div>'
-      + '</div></div>'
-      + '<div style="text-align:right">'
-      + '<div style="font-size:10px;color:#555">Prepared by: '+Utils.esc(userName)+'</div>'
-      + '<div style="font-size:10px;color:#555">Time: '+timeStr+'</div>'
-      + '<div style="font-size:16px;font-weight:900;margin-top:8px">'+statusIcon+' '+statusLabel+'</div>'
-      + '</div></div>'
-
-      // S1 Profit
-      + '<h2>1. Profit Summary</h2>'
-      + '<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:14px;margin-bottom:12px">'
-      + '<div class="sr"><span>Gross Sales</span><span style="font-weight:700">'+Utils.cur(grossSales,cur)+'</span></div>'
-      + '<div class="sr"><span>Total Expenses</span><span style="font-weight:700;color:#dc2626">− '+Utils.cur(totalExp,cur)+'</span></div>'
-      + '<div class="sr" style="border:none;padding-top:10px"><span style="font-size:15px;font-weight:900">NET PROFIT</span><span style="font-size:18px;font-weight:900;color:'+(isProfit?'#16a34a':'#dc2626')+'">'+Utils.cur(netProfit,cur)+'</span></div>'
-      + '<div class="sr" style="border:none;padding-top:4px"><span>Profit Margin</span><span style="font-weight:700">'+margin+'%</span></div>'
-      + '</div>'
-      + '<div style="text-align:center;padding:12px;background:'+(isProfit?'#d1fae5':'#fee2e2')+';border-radius:8px;font-size:18px;font-weight:900;color:'+(isProfit?'#065f46':'#991b1b')+'">'+(isProfit?'✅ PROFIT':'❌ LOSS')+'</div>'
-
-      // S2 Sales
-      + '<h2>2. Sales Summary</h2>'
-      + '<table><thead><tr><th>Category</th><th style="text-align:right">Amount</th></tr></thead><tbody>'
-      + '<tr><td>Gross Sales</td><td style="text-align:right;font-weight:700">'+Utils.cur(grossSales,cur)+'</td></tr>'
-      + Object.keys(payMethods).map(function(m,i){ return '<tr'+(i%2?' class="tr"':'')+'><td>'+Utils.esc(m)+'</td><td style="text-align:right">'+Utils.cur(payMethods[m],cur)+'</td></tr>'; }).join('')
-      + '<tr style="background:#111;color:#fff"><td style="font-weight:700">Total Transactions</td><td style="text-align:right;font-weight:700">'+sales.length+' sales</td></tr>'
+      + '<h2>1. Sales</h2><table><tbody>'
+      + Object.keys(f.byMethod || {}).sort().map(function(m){ return tr(Utils.esc(m), R._usd(f.byMethod[m])); }).join('')
+      + tr('Not paid yet (credit given today)', R._usd(f.unpaid))
+      + tr('TOTAL SALES · ' + f.salesCount + ' invoices', R._usd(f.totalSales), 'font-weight:800;border-top:2px solid #111')
       + '</tbody></table>'
 
-      // S2b Staff + scanned receipts
-      + ClosingReport._staffPrint(sales, cur)
+      + '<h2>2. Expenses</h2><table><thead><tr><th>Description</th><th>Paid from</th><th class="r">US$</th></tr></thead><tbody>'
+      + ((f.expenses || []).map(function(e){ return '<tr><td>' + Utils.esc(e.label) + '</td><td>' + Utils.esc(e.from) + '</td><td class="r">' + R._usd(e.amount) + '</td></tr>'; }).join('')
+        || '<tr><td colspan="3" style="color:#888">No expenses</td></tr>')
+      + '<tr class="tot"><td colspan="2">TOTAL EXPENSES</td><td class="r">' + R._usd(f.expensesTotal) + '</td></tr></tbody></table>'
 
-      // S3 Expenses
-      + '<h2>3. Expense Summary</h2>'
-      + '<table><thead><tr><th>Category</th><th style="text-align:right">Amount</th></tr></thead><tbody>'
-      + ['Salary','Transportation','Rent','Utilities','Fuel','Internet','Marketing','Maintenance'].map(function(cat,i){
-          var a=expCats[cat]||0;
-          return '<tr'+(i%2?' class="tr"':'')+'><td>'+cat+'</td><td style="text-align:right">'+(a>0?Utils.cur(a,cur):'—')+'</td></tr>';
-        }).join('')
-      + (allocDay>0?'<tr><td>Allocated (Daily)</td><td style="text-align:right">'+Utils.cur(allocDay,cur)+'</td></tr>':'')
-      + '<tr style="background:#111;color:#fff"><td style="font-weight:700">TOTAL EXPENSES</td><td style="text-align:right;font-weight:700">'+Utils.cur(totalExp,cur)+'</td></tr>'
+      + '<h2>3. Cash count</h2><div class="two">'
+      + ['usd', 'lrd'].map(function(cur){
+          var bills = cur === 'usd' ? R._usdBills : R._lrdBills, q = inp[cur] || {}, sym = cur === 'usd' ? '$' : 'L$';
+          var coins = n(cur === 'usd' ? inp.usdCoins : inp.lrdCoins);
+          return '<table><thead><tr><th>' + (cur === 'usd' ? 'US$' : 'L$') + ' note</th><th class="r">How many</th><th class="r">Amount</th></tr></thead><tbody>'
+            + bills.map(function(b){ return '<tr><td>' + sym + b + '</td><td class="r">' + (n(q[b]) || '') + '</td><td class="r">' + (n(q[b]) ? Utils.cur(n(q[b]) * b, sym) : '') + '</td></tr>'; }).join('')
+            + '<tr><td>Coins / other</td><td></td><td class="r">' + (coins ? Utils.cur(coins, sym) : '') + '</td></tr>'
+            + '<tr class="tot"><td colspan="2">TOTAL</td><td class="r">' + Utils.cur(cur === 'usd' ? f.countUsd : f.countLrd, sym) + '</td></tr></tbody></table>';
+        }).join('') + '</div>'
+
+      + '<h2>4. Cash balance check</h2><table><tbody>'
+      + tr('Opening float' + (f.floatLrd ? ' (US$' + f.floatUsd + ' + L$' + f.floatLrd + ')' : ''), R._usd(f.floatTotal))
+      + (f.lines || []).map(function(l){ return tr((l.amount >= 0 ? '+ ' : '− ') + Utils.esc(l.label), R._usd(Math.abs(l.amount))); }).join('')
+      + (f.handed ? tr('− Cash handed to manager / bank', R._usd(f.handed)) : '')
+      + tr('Cash that should be in the box', R._usd(f.expected), 'font-weight:800;border-top:2px solid #111')
+      + tr('Cash counted (L$ ÷ ' + f.rate + ')', R._usd(f.counted), 'font-weight:800')
+      + tr('Difference (counted − expected)', R._signed(f.diff), 'font-weight:800;color:' + col)
       + '</tbody></table>'
+      + '<div style="text-align:center;padding:10px;border:2px solid ' + col + ';background:' + bg + ';color:' + col + ';border-radius:6px;font-size:16px;font-weight:900">'
+      + (f.result || 'NOT COUNTED') + (f.result === 'SHORT' || f.result === 'OVER' ? ' ' + Utils.cur(Math.abs(f.diff), '$') : '') + '</div>'
+      + '<h2>Explanation</h2><div style="min-height:34px;border:1px solid #ccc;border-radius:4px;padding:6px 8px">' + Utils.esc(inp.explanation || '') + '</div>'
 
-      // S4 Cash Count
-      + '<h2>4. Cash Count (Exchange Rate: L$'+rate+' = $1 USD)</h2>'
-      + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px">'
-      + '<div><div style="font-weight:700;margin-bottom:6px;font-size:11px">🇺🇸 US Dollar</div>'
-      + '<table><thead><tr><th>Bill</th><th>Qty</th><th>Amount</th></tr></thead><tbody>'
-      + (usdRows||'<tr><td colspan="3" style="color:#888;text-align:center">No USD counted</td></tr>')
-      + '</tbody><tfoot><tr style="background:#111;color:#fff"><td colspan="2">TOTAL USD</td><td style="text-align:right;font-weight:700">$'+usdTotal.toFixed(2)+'</td></tr></tfoot></table></div>'
-      + '<div><div style="font-weight:700;margin-bottom:6px;font-size:11px">🇱🇷 Liberian Dollar</div>'
-      + '<table><thead><tr><th>Bill</th><th>Qty</th><th>Amount</th></tr></thead><tbody>'
-      + (lrdRows||'<tr><td colspan="3" style="color:#888;text-align:center">No LRD counted</td></tr>')
-      + '</tbody><tfoot><tr style="background:#111;color:#fff"><td colspan="2">TOTAL LRD</td><td style="text-align:right;font-weight:700">L$'+lrdTotal.toFixed(2)+'</td></tr></tfoot></table></div>'
-      + '</div>'
-      + '<div style="background:#f9f3e3;border:1px solid #D4A843;border-radius:8px;padding:12px">'
-      + '<div class="sr"><span>USD Cash</span><span style="font-weight:700">$'+usdTotal.toFixed(2)+'</span></div>'
-      + '<div class="sr"><span>LRD Cash ÷ '+rate+' = USD</span><span style="font-weight:700">$'+lrdInUsd.toFixed(2)+'</span></div>'
-      + '<div class="sr" style="border:none;padding-top:8px"><span style="font-size:15px;font-weight:900">TOTAL CASH (USD)</span><span style="font-size:18px;font-weight:900;color:#8C6A18">$'+totalCashUsd.toFixed(2)+'</span></div>'
-      + '</div>'
-
-      // S5 Reconciliation
-      + '<h2>5. Net Profit vs Cash Reconciliation</h2>'
-      + '<table><thead><tr><th>Metric</th><th style="text-align:right">Amount</th></tr></thead><tbody>'
-      + '<tr><td style="font-weight:700">Net Profit Today</td><td style="text-align:right;font-weight:800;color:'+(isProfit?'#16a34a':'#dc2626')+'">'+Utils.cur(netProfit,cur)+'</td></tr>'
-      + '<tr class="tr"><td style="font-weight:700">Total Cash Counted (USD)</td><td style="text-align:right;font-weight:800">$'+totalCashUsd.toFixed(2)+'</td></tr>'
-      + '<tr><td style="font-weight:700">Difference</td><td style="text-align:right;font-weight:900;color:'+reconColor+'">'+(diff>=0?'+':'')+diff.toFixed(2)+'</td></tr>'
-      + '</tbody></table>'
-      + '<div class="recon-box" style="background:'+reconBg+';border:2px solid '+reconColor+'">'
-      + '<div style="font-size:18px;font-weight:900;color:'+reconColor+'">'+reconMsg+'</div>'
-      + (Math.abs(diff)>tolerance?'<div style="font-size:11px;color:'+reconColor+';margin-top:4px">'+(diff>0?'Cash is MORE than profit — check unrecorded expenses':'Cash is LESS than profit — check missing collections')+'</div>':'')
-      + '</div>'
-
-      // S6 Debt
-      + '<h2>6. Customer Debt</h2>'
-      + '<table><thead><tr><th>Metric</th><th style="text-align:right">Amount</th></tr></thead><tbody>'
-      + '<tr><td>New Credit Given Today</td><td style="text-align:right;color:#d97706;font-weight:700">'+Utils.cur(creditGiven,cur)+'</td></tr>'
-      + '<tr class="tr"><td>Total Outstanding Debt</td><td style="text-align:right;color:#dc2626;font-weight:700">'+Utils.cur(totalDebt,cur)+'</td></tr>'
-      + '</tbody></table>'
-
-      // Final Table
-      + '<h2>Final Management Summary</h2>'
-      + '<table><thead><tr><th>Metric</th><th style="text-align:right">Amount</th></tr></thead><tbody>'
-      + '<tr><td>Gross Sales</td><td style="text-align:right;font-weight:700">'+Utils.cur(grossSales,cur)+'</td></tr>'
-      + '<tr class="tr"><td>Total Expenses</td><td style="text-align:right;font-weight:700;color:#dc2626">'+Utils.cur(totalExp,cur)+'</td></tr>'
-      + '<tr><td style="font-weight:800">Net Profit</td><td style="text-align:right;font-weight:900;color:'+(isProfit?'#16a34a':'#dc2626')+'">'+Utils.cur(netProfit,cur)+'</td></tr>'
-      + '<tr class="tr"><td>Profit Margin</td><td style="text-align:right;font-weight:700">'+margin+'%</td></tr>'
-      + '<tr><td>Cash Counted (USD Total)</td><td style="text-align:right;font-weight:700">$'+totalCashUsd.toFixed(2)+'</td></tr>'
-      + '<tr class="tr"><td>Reconciliation</td><td style="text-align:right;font-weight:800;color:'+reconColor+'">'+reconMsg+'</td></tr>'
-      + '<tr><td>Outstanding Customer Debt</td><td style="text-align:right;font-weight:700;color:#dc2626">'+Utils.cur(totalDebt,cur)+'</td></tr>'
-      + '</tbody></table>'
-
-      + '<div style="text-align:center;padding:14px;background:'+(isProfit&&marginN>=20?'#d1fae5':isProfit?'#fef3c7':'#fee2e2')+';border-radius:8px;margin:12px 0">'
-      + '<div style="font-size:20px;font-weight:900">'+statusIcon+' '+statusLabel+'</div></div>'
-
-      + '<div style="background:#f9f3e3;border:1.5px solid #D4A843;border-radius:8px;padding:14px;margin:12px 0">'
-      + '<div style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.1em;color:#8C6A18;margin-bottom:6px">🤖 Accountant Comment</div>'
-      + '<div style="font-size:12px;color:#111;line-height:1.75">'
-      + ClosingReport._autoComment(grossSales,netProfit,totalExp,totalDebt,isProfit,marginN,sales.length,cur)
-      + '</div></div>'
-
-      + '<div class="sig-line">'
-      + '<div class="sig">Cashier: _________________________ &nbsp; Date: ___________</div>'
-      + '<div class="sig">Manager: _________________________ &nbsp; Date: ___________</div>'
-      + '</div>'
-      + '<div class="footer">SmartStock Pro &nbsp;|&nbsp; '+Utils.esc(bizName)+' &nbsp;|&nbsp; '+fullDate+'</div>'
+      + '<h2>5. Handover and signatures</h2>'
+      + '<div class="sig"><div>Cashier: <b>' + Utils.esc((rec && rec.closedBy) || '') + '</b><br>' + t(rec && rec.closedAt) + '<br><br>Signature: ____________________</div>'
+      + '<div>Manager / Asst. Manager: <b>' + Utils.esc((rec && rec.approvedBy) || '') + '</b><br>' + t(rec && rec.approvedAt) + '<br><br>Signature: ____________________</div></div>'
+      + '<div style="text-align:center;font-size:9.5px;color:#888;margin-top:18px">SmartStock Pro · ' + Utils.esc(bizName) + ' · printed ' + t(new Date().toISOString()) + '</div>'
       + '</div></body></html>';
 
     if (typeof Sales !== 'undefined' && Sales._printHtml) {
       Sales._printHtml(html, 'closing-print-frame');
     } else {
-      var f = document.createElement('iframe');
-      f.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;border:none';
-      document.body.appendChild(f);
-      f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
-      setTimeout(function(){ try{f.contentWindow.print();}catch(e){window.open('data:text/html;charset=utf-8,'+encodeURIComponent(html),'_blank');} }, 600);
+      var fr = document.createElement('iframe');
+      fr.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;border:none';
+      document.body.appendChild(fr);
+      fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close();
+      setTimeout(function(){ try { fr.contentWindow.print(); } catch(e) {} }, 600);
     }
-  },
-
-  /* ── Helpers ────────────────────────────────────────────────── */
-  _autoComment: function(rev, net, exp, debt, isProfit, margin, txCount, cur) {
-    if (rev === 0) return 'No sales recorded today. Verify all transactions were properly saved. Focus on sales activity tomorrow.';
-    var lines = [];
-    if (isProfit) {
-      lines.push('The business made a profit of '+Utils.cur(net,cur)+' today ('+margin+'% margin) from '+txCount+' transaction'+(txCount!==1?'s':'')+' — a positive result.');
-    } else {
-      lines.push('The business recorded a loss of '+Utils.cur(Math.abs(net),cur)+' today. Expenses exceeded revenue and require immediate review.');
-    }
-    if (exp > rev * 0.5) {
-      lines.push('Expenses represent over 50% of revenue — cost control should be a priority tomorrow.');
-    } else {
-      lines.push('Expenses are at '+(rev>0?(exp/rev*100).toFixed(0):0)+'% of revenue — within acceptable range.');
-    }
-    if (debt > 0) {
-      lines.push('Outstanding customer debt of '+Utils.cur(debt,cur)+' needs follow-up — contact top debtors first thing tomorrow.');
-    } else {
-      lines.push('No outstanding customer debts — excellent collections performance.');
-    }
-    return lines.join(' ');
   },
 
   /* ══════════════════════════════════════════════════════════════
      SALES BY STAFF + SCANNED PAPER RECEIPTS
-     Who made today's sales, what they collected, and which sales came
+     Who made the day's sales, what they collected, and which sales came
      from scanned receipts — with any whose paper total doesn't match.
   ══════════════════════════════════════════════════════════════ */
   _staff: function(sales) {
@@ -657,7 +695,7 @@ var ClosingReport = {
     var d = ClosingReport._staff(sales);
     var th = 'style="text-align:right;padding:6px 4px;font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;font-weight:800"';
     var td = 'style="text-align:right;padding:7px 4px;font-family:var(--fm);font-size:12.5px"';
-    var html = '<div class="sec"><div class="sec-title">Sales by Staff</div><div class="card card-body" style="overflow-x:auto">'
+    var html = '<div class="sec"><div class="sec-title">Sales by staff</div><div class="card card-body" style="overflow-x:auto">'
       + '<table style="width:100%;border-collapse:collapse"><thead><tr style="border-bottom:1px solid var(--bd2)">'
       + '<th style="text-align:left;padding:6px 4px;font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;font-weight:800">Staff</th>'
       + '<th '+th+'>Sales</th><th '+th+'>Total</th><th '+th+'>Cash in</th><th '+th+'>Credit</th></tr></thead><tbody>'
@@ -665,14 +703,14 @@ var ClosingReport = {
           return '<tr style="border-bottom:1px solid var(--bd)"><td style="padding:7px 4px;font-weight:700;color:var(--t1);font-size:13px">' + Utils.esc(r.name)
             + (r.scanned ? '<div style="font-size:10.5px;color:var(--t3);font-weight:500">📷 ' + r.scanned + ' scanned</div>' : '') + '</td>'
             + '<td ' + td + '>' + r.count + '</td><td ' + td + '><b style="color:var(--g)">' + Utils.cur(r.total, cur) + '</b></td>'
-            + '<td ' + td + '>' + Utils.cur(r.cash, cur) + '</td><td ' + td + ' ' + '>' + (r.credit > 0 ? '<span style="color:var(--wa)">' + Utils.cur(r.credit, cur) + '</span>' : '—') + '</td></tr>';
+            + '<td ' + td + '>' + Utils.cur(r.cash, cur) + '</td><td ' + td + '>' + (r.credit > 0 ? '<span style="color:var(--wa)">' + Utils.cur(r.credit, cur) + '</span>' : '—') + '</td></tr>';
         }).join('')
       + '</tbody></table>'
-      + '<div style="font-size:11px;color:var(--t3);margin-top:8px">"Cash in" is cash collected at the sale — compare it with what each person hands over.</div>'
+      + '<div style="font-size:11px;color:var(--t3);margin-top:8px">"Staff" is who entered the sale. "Cash in" is cash collected at the sale.</div>'
       + '</div></div>';
 
     if (d.scanned) {
-      html += '<div class="sec"><div class="sec-title">Scanned Paper Receipts</div><div class="card card-body">'
+      html += '<div class="sec"><div class="sec-title">Scanned paper receipts</div><div class="card card-body">'
         + ClosingReport._row('Scanned from paper', d.scanned + ' sale' + (d.scanned === 1 ? '' : 's'))
         + ClosingReport._row('Entered by hand', d.manual + ' sale' + (d.manual === 1 ? '' : 's'))
         + (d.noPhoto ? ClosingReport._row('Saved without photo', String(d.noPhoto), 'var(--wa)') : '')
@@ -691,36 +729,19 @@ var ClosingReport = {
     return html;
   },
 
-  _staffPrint: function(sales, cur) {
-    if (!sales.length) return '';
-    var d = ClosingReport._staff(sales);
-    var html = '<h2>Sales by Staff</h2>'
-      + '<table><thead><tr><th>Staff</th><th style="text-align:right">Sales</th><th style="text-align:right">Scanned</th><th style="text-align:right">Total</th><th style="text-align:right">Cash in</th><th style="text-align:right">Credit</th></tr></thead><tbody>'
-      + d.rows.map(function(r, i) {
-          return '<tr' + (i % 2 ? ' class="tr"' : '') + '><td>' + Utils.esc(r.name) + '</td><td style="text-align:right">' + r.count + '</td>'
-            + '<td style="text-align:right">' + (r.scanned || '—') + '</td><td style="text-align:right;font-weight:700">' + Utils.cur(r.total, cur) + '</td>'
-            + '<td style="text-align:right">' + Utils.cur(r.cash, cur) + '</td><td style="text-align:right">' + (r.credit > 0 ? Utils.cur(r.credit, cur) : '—') + '</td></tr>';
-        }).join('')
-      + '</tbody></table>';
-    if (d.scanned) {
-      html += '<div style="font-size:11px;color:#555;margin:-4px 0 10px">Scanned from paper: ' + d.scanned + ' · Entered by hand: ' + d.manual
-        + (d.noPhoto ? ' · Saved without photo: ' + d.noPhoto : '') + '</div>';
-      if (d.mismatch.length) {
-        html += '<table><thead><tr><th>Invoice (total differs from paper)</th><th>Staff</th><th style="text-align:right">Paper</th><th style="text-align:right">Saved</th></tr></thead><tbody>'
-          + d.mismatch.map(function(s) {
-              return '<tr><td>' + Utils.esc(Sales.no(s)) + (s.scan.receiptNo ? ' (receipt #' + Utils.esc(s.scan.receiptNo) + ')' : '') + '</td><td>' + Utils.esc(s.createdByName || 'Unknown') + '</td>'
-                + '<td style="text-align:right">' + Utils.cur(parseFloat(s.scan.writtenTotal), cur) + '</td><td style="text-align:right;color:#dc2626;font-weight:700">' + Utils.cur(parseFloat(s.total) || 0, cur) + '</td></tr>';
-            }).join('')
-          + '</tbody></table>';
-      }
-    }
-    return html;
-  },
-
   _row: function(label, value, color, bold, fontSize) {
-    return '<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--bd)">'
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--bd)">'
       + '<span style="font-size:13px;color:var(--t2)">'+label+'</span>'
-      + '<span style="font-size:'+(fontSize||bold?'15px':'13px')+';font-weight:'+(bold?'800':'600')+';color:'+(color||'var(--t1)')+';font-family:var(--fm)">'+value+'</span>'
+      + '<span style="font-size:'+(fontSize||(bold?'15px':'13px'))+';font-weight:'+(bold?'800':'600')+';color:'+(color||'var(--t1)')+';font-family:var(--fm);white-space:nowrap">'+value+'</span>'
       + '</div>';
   },
 };
+
+// Paint the count totals after the page is drawn (render builds the inputs, this fills the amounts)
+(function() {
+  var _render = ClosingReport.render;
+  ClosingReport.render = function() {
+    _render.apply(this, arguments);
+    if (ClosingReport._cur && ClosingReport._f && Utils.get('cl-usd-total')) ClosingReport._paintCount(ClosingReport._cur, ClosingReport._f);
+  };
+})();
