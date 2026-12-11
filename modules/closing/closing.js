@@ -107,6 +107,8 @@ var ClosingReport = {
     f.byMethod = by;
     f.unpaid = R._r2(sales.reduce(function(a, s){ return a + Math.max(0, n(s.balance)); }, 0));
     f.unpaidCount = sales.filter(function(s){ return n(s.balance) > 0.005; }).length;
+    f.missing = R._missingNos(sales);
+    f.invoices = R._invoiceList(sales, f.missing);
 
     // 2. Expenses of the day (all of them; the cash check only takes those paid from the drawer)
     var drawer = DB.drawerAccount();
@@ -162,28 +164,50 @@ var ClosingReport = {
     f.profit = R._r2(f.totalSales - f.expensesTotal - f.allocDay);
     f.debtAll = R._r2(DB.getSales().reduce(function(a, s){ return a + (s.status !== 'Paid' ? Math.max(0, n(s.balance)) : 0); }, 0));
 
-    f.checks = R._checks(date, sales);
+    f.checks = R._checks(date, sales, f.missing);
     return f;
   },
 
   // Things the cashier should look at before closing
-  _checks: function(date, sales) {
-    var out = [];
-    // Missing invoice numbers between the first and last number of the day
+  // Invoice numbers missing between the day's first and last number (not used by any sale on any day)
+  _missingNos: function(sales) {
     var nums = sales.map(function(s){ return String(s.invoiceNo || '').trim(); })
       .filter(function(x){ return /^\d+$/.test(x); }).map(Number);
-    if (nums.length > 1) {
-      var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
-      if (hi - lo <= 500) {
-        var used = {};
-        DB.getSales().forEach(function(s){ var x = String(s.invoiceNo || '').trim(); if (/^\d+$/.test(x)) used[Number(x)] = true; });
-        var missing = [];
-        for (var i = lo + 1; i < hi; i++) if (!used[i]) missing.push(i);
-        if (missing.length) out.push({ level: 'warn', text: 'Invoice number' + (missing.length > 1 ? 's' : '') + ' missing between '
-          + lo + ' and ' + hi + ': ' + missing.slice(0, 15).join(', ') + (missing.length > 15 ? ' … (' + missing.length + ' in all)' : '')
-          + '. Enter ' + (missing.length > 1 ? 'them' : 'it') + ', or note why in the explanation.' });
-      }
-    }
+    if (nums.length < 2) return [];
+    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
+    if (hi - lo > 500) return [];
+    var used = {};
+    DB.getSales().forEach(function(s){ var x = String(s.invoiceNo || '').trim(); if (/^\d+$/.test(x)) used[Number(x)] = true; });
+    var missing = [];
+    for (var i = lo + 1; i < hi; i++) if (!used[i]) missing.push(i);
+    return missing;
+  },
+
+  // The day's invoices in number order, like the Excel sheet; a missing number gets its own row
+  _invoiceList: function(sales, missing) {
+    var n = ClosingReport._num, r2 = ClosingReport._r2;
+    var rows = sales.map(function(s){
+      var bal = Math.max(0, n(s.balance)), amt = r2(s.total);
+      var method = s.payment || 'Cash';
+      var paid = bal < 0.005 ? 'paid' : bal >= amt - 0.005 ? 'unpaid' : 'part';
+      return { no: String(s.invoiceNo || s.id || ''), method: method, amount: amt, balance: r2(bal), paid: paid,
+               by: s.createdByName || '', customer: s.customer || '', at: s.createdAt || '' };
+    });
+    (missing || []).forEach(function(m){ rows.push({ no: String(m), missing: true }); });
+    rows.sort(function(a, b){
+      var na = /^\d+$/.test(a.no), nb = /^\d+$/.test(b.no);
+      if (na && nb) return Number(a.no) - Number(b.no);
+      if (na !== nb) return na ? -1 : 1;
+      return a.at < b.at ? -1 : a.at > b.at ? 1 : (a.no < b.no ? -1 : 1);
+    });
+    return rows;
+  },
+
+  _checks: function(date, sales, missing) {
+    var out = [];
+    if (missing && missing.length) out.push({ level: 'warn', text: 'Invoice number' + (missing.length > 1 ? 's' : '') + ' missing: '
+      + missing.slice(0, 15).join(', ') + (missing.length > 15 ? ' … (' + missing.length + ' in all)' : '')
+      + '. Enter ' + (missing.length > 1 ? 'them' : 'it') + ', or note why in the explanation.' });
     // Earlier days with sales that were never closed (the opening float may be wrong)
     var closings = DB.getClosings();
     if (closings.length) {
@@ -238,7 +262,9 @@ var ClosingReport = {
       + Object.keys(f.byMethod || {}).sort().map(function(m){ return R._row('&nbsp;&nbsp;' + Utils.esc(m), R._usd(f.byMethod[m])); }).join('')
       + R._row('Not paid yet (credit given today)', R._usd(f.unpaid) + (f.unpaidCount ? ' · ' + f.unpaidCount : ''), f.unpaid > 0 ? 'var(--wa)' : 'var(--t2)')
       + R._row('Invoices', String(f.salesCount))
-      + '</div></div>';
+      + '</div>'
+      + R._invoiceTable(f)
+      + '</div>';
 
     // ── 2. EXPENSES ──────────────────────────────────────────────
     html += '<div class="sec"><div class="sec-title">2. Expenses</div><div class="card card-body">'
@@ -295,6 +321,39 @@ var ClosingReport = {
 
     html += R._historyHtml(date) + '<div style="height:40px"></div>';
     pg.innerHTML = html;
+  },
+
+  // How an invoice was paid, in the words of the cashier report
+  _methodLabel: function(r) {
+    if (r.paid === 'unpaid') return /credit/i.test(r.method) ? 'Delivered, not paid' : r.method + ', not paid';
+    if (r.paid === 'part') return r.method + ', owes ' + ClosingReport._usd(r.balance);
+    return r.method;
+  },
+
+  // Section 1 list: one line per invoice, in number order, like the Excel sheet
+  _invoiceTable: function(f) {
+    var R = ClosingReport, rows = f.invoices || [];
+    if (!rows.length) return '';
+    var th = 'padding:8px 8px;font-size:11px;color:var(--t3);font-weight:700;text-align:left;border-bottom:1px solid var(--bd2);white-space:nowrap';
+    var td = 'padding:8px 8px;font-size:13px;border-bottom:1px solid var(--bd);vertical-align:top';
+    var i = 0;
+    return '<div class="card" style="margin-top:10px;overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:520px"><thead><tr>'
+      + '<th style="' + th + ';text-align:right;width:34px">No.</th><th style="' + th + '">Invoice</th><th style="' + th + '">Paid by</th>'
+      + '<th style="' + th + ';text-align:right">Amount</th><th style="' + th + '">Entered by</th><th style="' + th + '">Customer</th></tr></thead><tbody>'
+      + rows.map(function(r){
+          if (r.missing) return '<tr style="background:var(--wab)"><td style="' + td + '"></td>'
+            + '<td style="' + td + ';font-family:var(--fm);font-weight:700;color:var(--wa);text-decoration:line-through">' + Utils.esc(r.no) + '</td>'
+            + '<td colspan="4" style="' + td + ';color:var(--wa);font-weight:600">Missing: no sale has this number</td></tr>';
+          i++;
+          var col = r.paid === 'paid' ? 'var(--t1)' : 'var(--wa)';
+          return '<tr><td style="' + td + ';text-align:right;color:var(--t3);font-family:var(--fm)">' + i + '</td>'
+            + '<td style="' + td + ';font-family:var(--fm);font-weight:700;color:var(--t1)">' + Utils.esc(r.no) + '</td>'
+            + '<td style="' + td + ';color:' + col + '">' + Utils.esc(R._methodLabel(r)) + '</td>'
+            + '<td style="' + td + ';text-align:right;font-family:var(--fm);font-weight:700;color:var(--t1);white-space:nowrap">' + R._usd(r.amount) + '</td>'
+            + '<td style="' + td + ';color:var(--t2)">' + Utils.esc(r.by || '—') + '</td>'
+            + '<td style="' + td + ';color:var(--t2)">' + Utils.esc(r.customer || '') + '</td></tr>';
+        }).join('')
+      + '</tbody></table></div>';
   },
 
   go: function(date) {
@@ -582,75 +641,186 @@ var ClosingReport = {
   },
 
   /* ══════════════════════════════════════════════════════════════
-     PRINT (same sections as the cashier report)
+     PRINT: the cashier daily report on ONE A4 sheet
+     Stone-yard ledger look: granite ink, slate labels, quarry lines, one result stamp.
+     Left: the invoice list as on the Excel sheet. Right: payment totals, expenses, cash count.
+     Bottom: the cash check as one line of sums, the stamp, explanation and signatures.
+     A busy day shrinks to fit the page (script at the end of the document).
   ══════════════════════════════════════════════════════════════ */
   print: function() {
     var R = ClosingReport, date = R._day(), rec = DB.getClosing(date);
     var inp = R._editable(rec) ? R._readInputs() : R._inputsFrom(rec);
     var f = (!R._editable(rec) && rec.figures) ? rec.figures : R.compute(date, inp, R._id(date));
-    var s = DB.getSettings(), bizName = s.bizName || 'SmartStock Pro';
-    var logo = s.bizLogo ? '<img src="' + s.bizLogo + '" style="width:56px;height:56px;object-fit:contain;border-radius:8px">' : '';
-    var col = f.result === 'BALANCED' ? '#16a34a' : f.result === 'OVER' ? '#d97706' : '#dc2626';
-    var bg = f.result === 'BALANCED' ? '#d1fae5' : f.result === 'OVER' ? '#fef3c7' : '#fee2e2';
-    var n = R._num;
-    var tr = function(a, b, st) { return '<tr' + (st ? ' style="' + st + '"' : '') + '><td>' + a + '</td><td class="r">' + b + '</td></tr>'; };
-    var status = !rec ? 'Not closed yet (draft)' : rec.status === 'approved' ? 'Closed and approved' : rec.status === 'closed' ? 'Closed, waiting for approval' : 'Reopened';
-    var t = function(iso) { return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; };
+    if (!f.invoices) f.invoices = R._invoiceList(DB.getSales().filter(function(s){ return s.date === date; }), f.missing || []);
+    var s = DB.getSettings(), bizName = s.bizName || 'SmartStock Pro', n = R._num, E = Utils.esc;
+    var d = new Date(date + 'T12:00:00');
+    var tone = f.result === 'BALANCED' ? 'ok' : f.result === 'OVER' ? 'over' : f.result ? 'short' : 'none';
+    var stamp = !f.result ? 'Not counted' : f.result === 'BALANCED' ? 'Balanced' : f.result === 'NO RATE' ? 'No rate'
+      : (f.result === 'SHORT' ? 'Short ' : 'Over ') + Utils.cur(Math.abs(f.diff), '$');
+    var status = !rec ? 'Draft, not closed yet' : rec.status === 'approved' ? 'Closed and approved' : rec.status === 'closed' ? 'Closed, waiting for approval' : 'Reopened for correction';
+    var when = function(iso) { return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
+    var money = function(v) { return R._usd(v); };
 
-    var css = '*{margin:0;padding:0;box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}'
-      + 'body{font-family:Arial,Helvetica,sans-serif;font-size:11.5px;color:#111;background:#fff}'
-      + '.page{max-width:210mm;margin:0 auto;padding:12mm}'
-      + 'h2{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;border-bottom:2px solid #111;padding-bottom:3px;margin:14px 0 8px}'
-      + 'table{width:100%;border-collapse:collapse;margin-bottom:8px}th{background:#111;color:#fff;padding:5px 8px;font-size:10px;text-align:left}'
-      + 'td{padding:5px 8px;border-bottom:1px solid #e5e7eb}.r{text-align:right}.tot td{font-weight:800;border-top:2px solid #111}'
-      + '.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.hdr{display:flex;justify-content:space-between;border-bottom:3px solid #111;padding-bottom:10px;margin-bottom:10px}'
-      + '.sig{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:22px}.sig div{border-top:1px solid #333;padding-top:5px;font-size:10.5px;color:#444}'
-      + '@media print{@page{size:A4;margin:8mm}.page{padding:0}}';
+    // 1. Invoices
+    var k = 0;
+    var invRows = (f.invoices || []).map(function(r){
+      if (r.missing) return '<tr class="miss"><td></td><td class="no">' + E(r.no) + '</td><td colspan="4">Missing: no sale has this number</td></tr>';
+      k++;
+      return '<tr' + (r.paid !== 'paid' ? ' class="owe"' : '') + '><td class="n">' + k + '</td><td class="no">' + E(r.no) + '</td>'
+        + '<td>' + E(R._methodLabel(r)) + '</td><td class="r amt">' + money(r.amount) + '</td>'
+        + '<td>' + E(r.by || '') + '</td><td class="cust">' + E(r.customer || '') + '</td></tr>';
+    }).join('') || '<tr><td colspan="6" class="empty">No invoices this day</td></tr>';
 
-    var html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Cashier Daily Report — ' + Utils.esc(bizName) + ' — ' + date + '</title><style>' + css + '</style></head><body><div class="page">'
-      + '<div class="hdr"><div style="display:flex;gap:12px">' + logo + '<div><div style="font-size:20px;font-weight:900">' + Utils.esc(bizName) + '</div>'
-      + '<div style="font-size:12px;font-weight:800;margin-top:4px;text-transform:uppercase;letter-spacing:.06em">Cashier Daily Report</div>'
-      + '<div style="font-size:11px;color:#555">' + R._fullDate(date) + ' · Rate L$' + f.rate + ' = US$1</div></div></div>'
-      + '<div style="text-align:right;font-size:10.5px;color:#444;line-height:1.6">Cashier: ' + Utils.esc((rec && rec.cashier) || R._user()) + '<br>' + status + '</div></div>'
+    // Payment totals
+    var methods = Object.keys(f.byMethod || {}).sort();
+    var payRows = methods.map(function(m){ return '<tr><td>' + E(m) + '</td><td class="r">' + money(f.byMethod[m]) + '</td></tr>'; }).join('')
+      + (f.unpaid > 0 ? '<tr class="owe"><td>Not paid yet</td><td class="r">' + money(f.unpaid) + '</td></tr>' : '');
 
-      + '<h2>1. Sales</h2><table><tbody>'
-      + Object.keys(f.byMethod || {}).sort().map(function(m){ return tr(Utils.esc(m), R._usd(f.byMethod[m])); }).join('')
-      + tr('Not paid yet (credit given today)', R._usd(f.unpaid))
-      + tr('TOTAL SALES · ' + f.salesCount + ' invoices', R._usd(f.totalSales), 'font-weight:800;border-top:2px solid #111')
-      + '</tbody></table>'
+    // 2. Expenses
+    var expRows = (f.expenses || []).map(function(e){
+      return '<tr><td>' + E(e.label) + '<span class="sub">' + E(e.from) + '</span></td><td class="r">' + money(e.amount) + '</td></tr>';
+    }).join('') || '<tr><td colspan="2" class="empty">No expenses</td></tr>';
 
-      + '<h2>2. Expenses</h2><table><thead><tr><th>Description</th><th>Paid from</th><th class="r">US$</th></tr></thead><tbody>'
-      + ((f.expenses || []).map(function(e){ return '<tr><td>' + Utils.esc(e.label) + '</td><td>' + Utils.esc(e.from) + '</td><td class="r">' + R._usd(e.amount) + '</td></tr>'; }).join('')
-        || '<tr><td colspan="3" style="color:#888">No expenses</td></tr>')
-      + '<tr class="tot"><td colspan="2">TOTAL EXPENSES</td><td class="r">' + R._usd(f.expensesTotal) + '</td></tr></tbody></table>'
+    // 3. Cash count
+    var countTable = function(cur) {
+      var bills = cur === 'usd' ? R._usdBills : R._lrdBills, q = inp[cur] || {}, sym = cur === 'usd' ? '$' : 'L$';
+      var coins = n(cur === 'usd' ? inp.usdCoins : inp.lrdCoins);
+      var total = cur === 'usd' ? f.countUsd : f.countLrd;
+      return '<table class="cnt"><thead><tr><th>' + (cur === 'usd' ? 'US$' : 'L$') + '</th><th class="r">Notes</th><th class="r">Amount</th></tr></thead><tbody>'
+        + bills.map(function(b){
+            var c = n(q[b]);
+            return '<tr' + (c ? '' : ' class="zero"') + '><td>' + sym + b + '</td><td class="r">' + (c || '–') + '</td><td class="r">' + (c ? Utils.cur(c * b, sym) : '') + '</td></tr>';
+          }).join('')
+        + '<tr' + (coins ? '' : ' class="zero"') + '><td colspan="2">Coins, other</td><td class="r">' + (coins ? Utils.cur(coins, sym) : '') + '</td></tr>'
+        + '<tr class="tot"><td colspan="2">Total</td><td class="r">' + Utils.cur(total, sym) + '</td></tr></tbody></table>';
+    };
 
-      + '<h2>3. Cash count</h2><div class="two">'
-      + ['usd', 'lrd'].map(function(cur){
-          var bills = cur === 'usd' ? R._usdBills : R._lrdBills, q = inp[cur] || {}, sym = cur === 'usd' ? '$' : 'L$';
-          var coins = n(cur === 'usd' ? inp.usdCoins : inp.lrdCoins);
-          return '<table><thead><tr><th>' + (cur === 'usd' ? 'US$' : 'L$') + ' note</th><th class="r">How many</th><th class="r">Amount</th></tr></thead><tbody>'
-            + bills.map(function(b){ return '<tr><td>' + sym + b + '</td><td class="r">' + (n(q[b]) || '') + '</td><td class="r">' + (n(q[b]) ? Utils.cur(n(q[b]) * b, sym) : '') + '</td></tr>'; }).join('')
-            + '<tr><td>Coins / other</td><td></td><td class="r">' + (coins ? Utils.cur(coins, sym) : '') + '</td></tr>'
-            + '<tr class="tot"><td colspan="2">TOTAL</td><td class="r">' + Utils.cur(cur === 'usd' ? f.countUsd : f.countLrd, sym) + '</td></tr></tbody></table>';
-        }).join('') + '</div>'
+    // 4. Cash check as one line of sums
+    var tile = function(sign, label, value, cls) {
+      return '<div class="tile' + (cls ? ' ' + cls : '') + '">' + (sign ? '<span class="sign">' + sign + '</span>' : '')
+        + '<span class="tl">' + label + '</span><span class="tv">' + value + '</span></div>';
+    };
+    var detail = (f.lines || []).map(function(l){
+      return '<li><span>' + (l.amount >= 0 ? '+ ' : '− ') + E(l.label) + (l.count > 1 ? ' (' + l.count + ')' : '') + '</span><b>' + money(Math.abs(l.amount)) + '</b></li>';
+    }).join('');
 
-      + '<h2>4. Cash balance check</h2><table><tbody>'
-      + tr('Opening float' + (f.floatLrd ? ' (US$' + f.floatUsd + ' + L$' + f.floatLrd + ')' : ''), R._usd(f.floatTotal))
-      + (f.lines || []).map(function(l){ return tr((l.amount >= 0 ? '+ ' : '− ') + Utils.esc(l.label), R._usd(Math.abs(l.amount))); }).join('')
-      + (f.handed ? tr('− Cash handed to manager / bank', R._usd(f.handed)) : '')
-      + tr('Cash that should be in the box', R._usd(f.expected), 'font-weight:800;border-top:2px solid #111')
-      + tr('Cash counted (L$ ÷ ' + f.rate + ')', R._usd(f.counted), 'font-weight:800')
-      + tr('Difference (counted − expected)', R._signed(f.diff), 'font-weight:800;color:' + col)
-      + '</tbody></table>'
-      + '<div style="text-align:center;padding:10px;border:2px solid ' + col + ';background:' + bg + ';color:' + col + ';border-radius:6px;font-size:16px;font-weight:900">'
-      + (f.result || 'NOT COUNTED') + (f.result === 'SHORT' || f.result === 'OVER' ? ' ' + Utils.cur(Math.abs(f.diff), '$') : '') + '</div>'
-      + '<h2>Explanation</h2><div style="min-height:34px;border:1px solid #ccc;border-radius:4px;padding:6px 8px">' + Utils.esc(inp.explanation || '') + '</div>'
+    var css = ''
+      + '@page{size:A4 portrait;margin:8mm}'
+      + '*{margin:0;padding:0;box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}'
+      + ':root{--ink:#23272B;--slate:#56616B;--quarry:#C5CBD1;--dust:#EDF0F2;--moss:#1F7A4A;--brick:#B23A2E;--ochre:#9A6A00}'
+      + 'body{font-family:Bahnschrift,"Roboto Condensed","Arial Narrow",Arial,sans-serif;color:var(--ink);font-size:10.5px;line-height:1.35;background:#fff}'
+      + '@media screen{body{background:#D9DEE2;padding:16px}.sheet{box-shadow:0 2px 14px rgba(35,39,43,.25);margin:0 auto}}'
+      + '.sheet{width:194mm;background:#fff;padding:7mm 7mm 6mm;font-variant-numeric:tabular-nums}'
+      // header
+      + '.hd{display:flex;align-items:stretch;justify-content:space-between;gap:12px;padding-bottom:9px;border-bottom:2.5px solid var(--ink)}'
+      + '.biz{font-size:25px;font-weight:700;letter-spacing:-.01em;line-height:1}'
+      + '.doc{font-size:13px;color:var(--slate);margin-top:5px}'
+      + '.meta{font-size:10px;color:var(--slate);margin-top:6px;line-height:1.55}.meta b{color:var(--ink);font-weight:600}'
+      + '.date{display:flex;align-items:stretch;border:1.5px solid var(--ink)}'
+      + '.date .dd{background:var(--ink);color:#fff;font-size:34px;font-weight:700;line-height:1;padding:6px 10px;display:flex;align-items:center}'
+      + '.date .dm{padding:6px 10px;display:flex;flex-direction:column;justify-content:center;font-size:11.5px;line-height:1.3}'
+      + '.date .dm b{font-size:14px}'
+      // sections
+      + '.cols{display:grid;grid-template-columns:1fr 64mm;gap:10px;margin-top:9px}'
+      + 'h2{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;margin:0 0 4px}'
+      + 'h2 .num{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;background:var(--ink);color:#fff;font-size:10.5px;border-radius:2px}'
+      + 'h2 .aside{margin-left:auto;font-size:10px;font-weight:400;color:var(--slate)}'
+      + '.box{margin-bottom:9px}'
+      + 'table{width:100%;border-collapse:collapse}'
+      + 'th{font-size:9.5px;font-weight:600;color:var(--slate);text-align:left;padding:3px 5px;border-bottom:1.5px solid var(--ink)}'
+      + 'td{padding:3px 5px;border-bottom:1px solid var(--quarry);vertical-align:top}'
+      + '.r{text-align:right;white-space:nowrap}'
+      + '.inv tbody tr:nth-child(even) td{background:var(--dust)}'
+      + '.inv .n{color:var(--slate);text-align:right;width:20px}.inv .no{font-weight:700;white-space:nowrap}.inv .amt{font-weight:600}'
+      + '.inv .cust{color:var(--slate)}'
+      + '.inv tr.owe td{color:var(--ochre)}'
+      + '.inv tr.miss td{background:repeating-linear-gradient(135deg,#fff 0 5px,var(--dust) 5px 10px)!important;color:var(--brick)}'
+      + '.inv tr.miss .no{text-decoration:line-through}'
+      + 'tr.sum td{border-top:2px solid var(--ink);border-bottom:none;font-weight:700;font-size:11.5px;padding-top:4px}'
+      + '.side td{font-size:10.5px}.side tr.owe td{color:var(--ochre)}'
+      + '.sub{display:block;font-size:9px;color:var(--slate)}'
+      + '.cnt{margin-bottom:5px}.cnt td{padding:2px 5px}.cnt tr.zero td{color:#9AA3AB}'
+      + '.cnt tr.tot td{border-top:1.5px solid var(--ink);border-bottom:none;font-weight:700;color:var(--ink)}'
+      + '.conv{font-size:10px;color:var(--slate);text-align:right}'
+      + '.empty{color:var(--slate);font-style:italic}'
+      // cash check
+      + '.check{margin-top:2px;border:1.5px solid var(--ink);padding:8px 9px 9px}'
+      + '.eq{display:flex;align-items:stretch;gap:0}'
+      + '.tile{flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3px 7px;border-right:1px solid var(--quarry);position:relative}'
+      + '.tile:last-child{border-right:none}'
+      + '.tile .sign{position:absolute;left:-9px;top:50%;transform:translateY(-50%);width:17px;height:17px;border-radius:50%;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;line-height:1}'
+      + '.tile{padding-left:12px}'
+      + '.tl{font-size:9.5px;color:var(--slate)}.tv{font-size:15px;font-weight:700;margin-top:3px}'
+      + '.tile.key{background:var(--dust)}.tile.key .tv{font-size:17px}'
+      + '.detail{list-style:none;columns:2;column-gap:18px;margin-top:7px;padding-top:6px;border-top:1px dashed var(--quarry);font-size:9.5px;color:var(--slate)}'
+      + '.detail li{display:flex;justify-content:space-between;gap:8px;break-inside:avoid;padding:1px 0}.detail b{color:var(--ink);font-weight:600}'
+      + '.verdict{display:grid;grid-template-columns:1fr 1fr 58mm;gap:0;margin-top:8px;align-items:center}'
+      + '.verdict .tile{border-right:1px solid var(--quarry)}'
+      + '.stamp{justify-self:center;transform:rotate(-5deg);border:3px double currentColor;padding:5px 14px 4px;text-align:center;font-size:22px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;line-height:1.05}'
+      + '.stamp small{display:block;font-size:9px;letter-spacing:0;text-transform:none;font-weight:400;margin-top:2px}'
+      + '.ok{color:var(--moss)}.over{color:var(--ochre)}.short{color:var(--brick)}.none{color:var(--slate)}'
+      + '.diff.ok .tv{color:var(--moss)}.diff.over .tv{color:var(--ochre)}.diff.short .tv{color:var(--brick)}'
+      // explanation + signatures
+      + '.foot{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:10px;margin-top:10px}'
+      + '.lbl{font-size:9.5px;color:var(--slate);margin-bottom:3px}'
+      + '.expl{border:1px solid var(--quarry);min-height:44px;padding:5px 7px;font-size:10.5px;white-space:pre-wrap}'
+      + '.sig{border-bottom:1px solid var(--ink);height:30px}'
+      + '.who{font-size:10.5px;font-weight:600;margin-top:3px}.who span{display:block;font-weight:400;font-size:9.5px;color:var(--slate)}'
+      + '.end{display:flex;justify-content:space-between;margin-top:9px;padding-top:5px;border-top:1px solid var(--quarry);font-size:8.5px;color:#8A949C}';
 
-      + '<h2>5. Handover and signatures</h2>'
-      + '<div class="sig"><div>Cashier: <b>' + Utils.esc((rec && rec.closedBy) || '') + '</b><br>' + t(rec && rec.closedAt) + '<br><br>Signature: ____________________</div>'
-      + '<div>Manager / Asst. Manager: <b>' + Utils.esc((rec && rec.approvedBy) || '') + '</b><br>' + t(rec && rec.approvedAt) + '<br><br>Signature: ____________________</div></div>'
-      + '<div style="text-align:center;font-size:9.5px;color:#888;margin-top:18px">SmartStock Pro · ' + Utils.esc(bizName) + ' · printed ' + t(new Date().toISOString()) + '</div>'
-      + '</div></body></html>';
+    var html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Cashier daily report ' + date + ' ' + E(bizName) + '</title><style>' + css + '</style></head><body><div class="sheet" id="sheet">'
+
+      + '<header class="hd"><div>'
+      + '<div class="biz">' + E(bizName) + '</div>'
+      + '<div class="doc">Cashier daily report</div>'
+      + '<div class="meta">Cashier <b>' + E((rec && rec.cashier) || R._user() || '—') + '</b>&ensp; Rate <b>L$' + f.rate + ' = US$1</b>&ensp; ' + E(status) + '</div>'
+      + '</div><div class="date"><div class="dd">' + String(d.getDate()).padStart(2, '0') + '</div>'
+      + '<div class="dm"><b>' + d.toLocaleDateString('en-US', { weekday: 'long' }) + '</b>' + d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '</div></div></header>'
+
+      + '<div class="cols"><div>'
+      + '<div class="box"><h2><span class="num">1</span>Sales invoices<span class="aside">' + f.salesCount + ' invoice' + (f.salesCount === 1 ? '' : 's')
+      + ((f.missing || []).length ? ', ' + f.missing.length + ' number' + (f.missing.length > 1 ? 's' : '') + ' missing' : '') + '</span></h2>'
+      + '<table class="inv"><thead><tr><th class="r">No.</th><th>Invoice</th><th>Paid by</th><th class="r">US$</th><th>Entered by</th><th>Customer</th></tr></thead><tbody>'
+      + invRows
+      + '<tr class="sum"><td></td><td colspan="2">Total sales</td><td class="r">' + money(f.totalSales) + '</td><td colspan="2"></td></tr>'
+      + '</tbody></table></div>'
+      + '</div><div class="side">'
+      + '<div class="box"><h2>Paid by</h2><table><tbody>' + payRows
+      + '<tr class="sum"><td>Total</td><td class="r">' + money(f.totalSales) + '</td></tr></tbody></table></div>'
+      + '<div class="box"><h2><span class="num">2</span>Expenses</h2><table><tbody>' + expRows
+      + '<tr class="sum"><td>Total</td><td class="r">' + money(f.expensesTotal) + '</td></tr></tbody></table></div>'
+      + '<div class="box"><h2><span class="num">3</span>Cash count</h2>' + countTable('usd') + countTable('lrd')
+      + (f.countLrd ? '<div class="conv">L$' + Utils.cur(f.countLrd, '').replace(/\.00$/, '') + ' ÷ ' + f.rate + ' = ' + money(f.lrdInUsd) + '</div>' : '')
+      + '</div></div></div>'
+
+      + '<section class="check"><h2><span class="num">4</span>Cash check</h2>'
+      + '<div class="eq">'
+      + tile('', 'Opening float' + (f.floatLrd ? ' (incl. L$' + f.floatLrd + ')' : ''), money(f.floatTotal))
+      + tile('+', 'Cash received', money(f.cashIn))
+      + tile('−', 'Cash paid out', money(f.cashOut))
+      + tile('−', 'Handed to manager', money(f.handed))
+      + tile('=', 'Should be in the box', money(f.expected), 'key')
+      + '</div>'
+      + (detail ? '<ul class="detail">' + detail + '</ul>' : '')
+      + '<div class="verdict">'
+      + tile('', 'Counted (US$ + L$ at ' + f.rate + ')', f.hasCount ? money(f.counted) : '—', 'key')
+      + tile('', 'Difference', f.hasCount ? R._signed(f.diff) : '—', 'diff ' + tone)
+      + '<div class="stamp ' + tone + '">' + E(stamp) + '<small>' + E(Utils.date(date)) + '</small></div>'
+      + '</div></section>'
+
+      + '<div class="foot">'
+      + '<div><div class="lbl">Explanation' + (f.result === 'SHORT' || f.result === 'OVER' ? ' (box is ' + f.result.toLowerCase() + ')' : '') + '</div><div class="expl">' + E(inp.explanation || '') + '</div></div>'
+      + '<div><div class="lbl">Cashier</div><div class="sig"></div><div class="who">' + E((rec && rec.closedBy) || '') + '<span>' + (rec && rec.closedAt ? 'Closed ' + when(rec.closedAt) : 'Name, signature, time') + '</span></div></div>'
+      + '<div><div class="lbl">Manager or assistant manager</div><div class="sig"></div><div class="who">' + E((rec && rec.approvedBy) || '') + '<span>' + (rec && rec.approvedAt ? 'Approved ' + when(rec.approvedAt) : 'Name, signature, time') + '</span></div></div>'
+      + '</div>'
+      + '<div class="end"><span>SmartStock Pro</span><span>Printed ' + when(new Date().toISOString()) + '</span></div>'
+      + '</div>'
+      // Fit everything on one A4 page: shrink the sheet when a busy day makes it taller than the page
+      + '<script>(function(){var s=document.getElementById("sheet");var mm=96/25.4;var availH=281*mm,availW=194*mm;'
+      + 'function fit(){s.style.zoom="";var r=s.getBoundingClientRect();var z=Math.min(1,(availH-8)/r.height,availW/r.width);'
+      + 'for(var i=0;i<8&&z<1;i++){s.style.zoom=z.toFixed(3);var h=s.getBoundingClientRect().height;if(h<=availH-4||z<=.45)break;z=Math.max(.45,z*(availH-6)/h);}}'
+      + 'fit();if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fit);window.addEventListener("beforeprint",fit);})();<\/script>'
+      + '</body></html>';
 
     if (typeof Sales !== 'undefined' && Sales._printHtml) {
       Sales._printHtml(html, 'closing-print-frame');
