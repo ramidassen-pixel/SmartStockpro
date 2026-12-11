@@ -191,7 +191,7 @@ var ClosingReport = {
       var method = s.payment || 'Cash';
       var paid = bal < 0.005 ? 'paid' : bal >= amt - 0.005 ? 'unpaid' : 'part';
       return { no: String(s.invoiceNo || s.id || ''), method: method, amount: amt, balance: r2(bal), paid: paid,
-               by: s.createdByName || '', customer: s.customer || '', at: s.createdAt || '' };
+               id: s.id, by: DB.soldBy(s), customer: s.customer || '', at: s.createdAt || '' };
     });
     (missing || []).forEach(function(m){ rows.push({ no: String(m), missing: true }); });
     rows.sort(function(a, b){
@@ -334,12 +334,13 @@ var ClosingReport = {
   _invoiceTable: function(f) {
     var R = ClosingReport, rows = f.invoices || [];
     if (!rows.length) return '';
+    var edit = R._editable(DB.getClosing(R._day()));
     var th = 'padding:8px 8px;font-size:11px;color:var(--t3);font-weight:700;text-align:left;border-bottom:1px solid var(--bd2);white-space:nowrap';
     var td = 'padding:8px 8px;font-size:13px;border-bottom:1px solid var(--bd);vertical-align:top';
     var i = 0;
     return '<div class="card" style="margin-top:10px;overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:520px"><thead><tr>'
       + '<th style="' + th + ';text-align:right;width:34px">No.</th><th style="' + th + '">Invoice</th><th style="' + th + '">Paid by</th>'
-      + '<th style="' + th + ';text-align:right">Amount</th><th style="' + th + '">Entered by</th><th style="' + th + '">Customer</th></tr></thead><tbody>'
+      + '<th style="' + th + ';text-align:right">Amount</th><th style="' + th + '">Sold by</th><th style="' + th + '">Customer</th></tr></thead><tbody>'
       + rows.map(function(r){
           if (r.missing) return '<tr style="background:var(--wab)"><td style="' + td + '"></td>'
             + '<td style="' + td + ';font-family:var(--fm);font-weight:700;color:var(--wa);text-decoration:line-through">' + Utils.esc(r.no) + '</td>'
@@ -350,10 +351,33 @@ var ClosingReport = {
             + '<td style="' + td + ';font-family:var(--fm);font-weight:700;color:var(--t1)">' + Utils.esc(r.no) + '</td>'
             + '<td style="' + td + ';color:' + col + '">' + Utils.esc(R._methodLabel(r)) + '</td>'
             + '<td style="' + td + ';text-align:right;font-family:var(--fm);font-weight:700;color:var(--t1);white-space:nowrap">' + R._usd(r.amount) + '</td>'
-            + '<td style="' + td + ';color:var(--t2)">' + Utils.esc(r.by || '—') + '</td>'
+            + '<td style="' + td + ';color:var(--t2)">' + R._soldByCell(r, edit) + '</td>'
             + '<td style="' + td + ';color:var(--t2)">' + Utils.esc(r.customer || '') + '</td></tr>';
         }).join('')
       + '</tbody></table></div>';
+  },
+
+  // "Sold by" on the closing list: a staff choice while the day is open, plain text once it is closed
+  _soldByCell: function(r, edit) {
+    if (!edit || !r.id) return r.by ? Utils.esc(r.by) : '<span style="color:var(--wa)">Not set</span>';
+    var list = DB.staffList().map(function(x){ return x.name; });
+    if (r.by && list.indexOf(r.by) < 0) list.unshift(r.by);
+    return '<select class="fi" aria-label="Sold by for invoice ' + Utils.esc(r.no) + '" '
+      + 'onchange="ClosingReport.setSoldBy(\'' + Utils.esc(r.id) + '\',this.value)" '
+      + 'style="padding:4px 6px;font-size:12px;min-width:120px;height:auto' + (r.by ? '' : ';border-color:var(--wa);color:var(--wa)') + '">'
+      + '<option value="">Not set</option>'
+      + list.map(function(n){ return '<option' + (n === r.by ? ' selected' : '') + '>' + Utils.esc(n) + '</option>'; }).join('')
+      + '</select>';
+  },
+
+  setSoldBy: function(id, name) {
+    var R = ClosingReport;
+    if (!R._editable(DB.getClosing(R._day()))) { Toast.show('This day is closed. Reopen it to change who sold an invoice', 'err'); return; }
+    DB.setSoldBy(id, name);
+    if (document.getElementById('cl-rate') && R._getDraft(R._day())) R._setDraft(R._day(), R._readInputs());
+    var y = window.scrollY; R.render(); window.scrollTo(0, y);
+    var sale = DB.getSales().find(function(x){ return x.id === id; });
+    Toast.show('Invoice ' + (sale ? Sales.no(sale) : '') + (name ? ': sold by ' + name : ': seller cleared'), 'ok');
   },
 
   go: function(date) {
@@ -780,7 +804,7 @@ var ClosingReport = {
       + '<div class="cols"><div>'
       + '<div class="box"><h2><span class="num">1</span>Sales invoices<span class="aside">' + f.salesCount + ' invoice' + (f.salesCount === 1 ? '' : 's')
       + ((f.missing || []).length ? ', ' + f.missing.length + ' number' + (f.missing.length > 1 ? 's' : '') + ' missing' : '') + '</span></h2>'
-      + '<table class="inv"><thead><tr><th class="r">No.</th><th>Invoice</th><th>Paid by</th><th class="r">US$</th><th>Entered by</th><th>Customer</th></tr></thead><tbody>'
+      + '<table class="inv"><thead><tr><th class="r">No.</th><th>Invoice</th><th>Paid by</th><th class="r">US$</th><th>Sold by</th><th>Customer</th></tr></thead><tbody>'
       + invRows
       + '<tr class="sum"><td></td><td colspan="2">Total sales</td><td class="r">' + money(f.totalSales) + '</td><td colspan="2"></td></tr>'
       + '</tbody></table></div>'
@@ -841,7 +865,7 @@ var ClosingReport = {
   _staff: function(sales) {
     var by = {};
     sales.forEach(function(s) {
-      var k = (s.createdByName || '').trim() || 'Unknown';
+      var k = DB.soldBy(s) || 'Not set';
       var r = by[k] || (by[k] = { name: k, count: 0, scanned: 0, total: 0, collected: 0, cash: 0, credit: 0 });
       var paid = parseFloat(s.amountPaid); if (!isFinite(paid)) paid = s.status === 'Paid' ? (parseFloat(s.total) || 0) : 0;
       r.count++; if (s.scan) r.scanned++;
@@ -889,7 +913,7 @@ var ClosingReport = {
             + '<div style="font-size:12px;font-weight:800;color:var(--er);margin-bottom:6px">⚠️ Saved total differs from the paper receipt</div>'
             + d.mismatch.map(function(s) {
                 return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0;cursor:pointer" onclick="Sales.viewInvoice(\'' + Utils.esc(s.id) + '\')">'
-                  + '<span>' + Utils.esc(Sales.no(s)) + ' · ' + Utils.esc(s.createdByName || 'Unknown') + '</span>'
+                  + '<span>' + Utils.esc(Sales.no(s)) + ' · ' + Utils.esc(DB.soldBy(s) || s.createdByName || 'Unknown') + '</span>'
                   + '<span style="font-family:var(--fm)">paper ' + Utils.cur(parseFloat(s.scan.writtenTotal), cur) + ' → saved ' + Utils.cur(parseFloat(s.total) || 0, cur) + '</span></div>';
               }).join('')
             + '</div>'

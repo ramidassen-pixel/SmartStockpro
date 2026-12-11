@@ -755,6 +755,37 @@ var DB = {
 
   // ── Employees ─────────────────────────────────────────────────────────────
   getEmployees: function() { return this.get('employees') || []; },
+  // People who can be chosen as "Sold by" on a sale: active employees, plus the signed-in user if not one of them
+  staffList: function() {
+    var out = [], seen = {};
+    this.getEmployees().forEach(function(e){
+      var name = String(e.name || '').trim();
+      if (!name || (e.status && e.status !== 'active') || seen[name.toLowerCase()]) return;
+      seen[name.toLowerCase()] = true; out.push({ id: e.id, name: name });
+    });
+    out.sort(function(a, b){ return a.name.localeCompare(b.name); });
+    var me = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    if (me && !seen[me.toLowerCase()]) out.push({ id: 'user:' + (Auth.currentUser.id || ''), name: me });
+    return out;
+  },
+  // Who sold this sale: the chosen "Sold by", else the person who entered it if they are on the staff list
+  soldBy: function(s) {
+    if (!s) return '';
+    if (s.soldBy) return s.soldBy;
+    var c = String(s.createdByName || '').trim().toLowerCase();
+    var m = c && this.staffList().find(function(x){ return x.name.toLowerCase() === c; });
+    return m ? m.name : '';
+  },
+  // Set "Sold by" on a sale (name '' clears it)
+  setSoldBy: function(id, name) {
+    var st = this.staffList().find(function(x){ return x.name === name; });
+    this.updateSale(id, { soldBy: name || '', soldById: st ? st.id : null });
+  },
+  // The staff member matching the signed-in user (default "Sold by" on a new sale)
+  staffMe: function() {
+    var me = String((typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '').trim().toLowerCase();
+    return this.staffList().find(function(x){ return x.name.toLowerCase() === me; }) || null;
+  },
   addEmployee: function(e) {
     e.id = Utils.uid('E'); e.createdAt = Utils.today();
     var arr = this.get('employees'); arr.push(e); this.save();

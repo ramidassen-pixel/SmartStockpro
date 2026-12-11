@@ -733,8 +733,9 @@ var Reports = {
     // Group by staff member
     var byStaff = {};
     filtered.forEach(function(s){
-      var key  = s.createdBy || 'unattributed';
-      var name = s.createdByName || 'Unattributed Sales';
+      var sold = DB.soldBy(s);
+      var key  = sold ? 'sold:' + sold.toLowerCase() : (s.createdBy || 'unattributed');
+      var name = sold || s.createdByName || 'Unattributed Sales';
       if (!byStaff[key]) byStaff[key] = { name: name, revenue: 0, count: 0 };
       byStaff[key].revenue += (parseFloat(s.total) || 0);
       byStaff[key].count   += 1;
