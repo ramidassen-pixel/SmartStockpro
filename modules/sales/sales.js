@@ -483,6 +483,7 @@ var Sales = {
         + '<option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option><option>Credit</option>'
         + '</select></div>'
         + '</div>'
+        + Sales._soldByField()
 
         // Amount paid — no zero placeholder
         + '<div class="fg" style="margin-bottom:10px"><label class="fl">Amount Paid (USD) — leave blank for full payment</label>'
@@ -876,6 +877,7 @@ var Sales = {
     }
     var custPhone = (Utils.val('s-cust-phone')||'').trim();
     var _amtStr  = Utils.val('s-amt-paid').trim();
+    var soldBy   = (Utils.val('s-sold-by')||'').trim();
 
     var finalCustId = custId;
     if (!finalCustId && custName && custName.toLowerCase()!=='walk-in customer') {
@@ -895,6 +897,7 @@ var Sales = {
       items: this.cart.map(function(i){ return {id:i.id,name:i.name,price:i.price,cost:i.cost,qty:parseInt(i.qty)||1}; }),
       scan: scanMeta || null,
       location: DB.hasLocations() ? Sales._loc() : null,
+      soldBy: soldBy,
     };
     var _isMainLoc = !form.location || form.location === DB.mainLocationId();
 
@@ -913,6 +916,10 @@ var Sales = {
       }}).then(function(res) {
         self._setSaving(false);
         DB.applyServerSale(res);
+        if (form.soldBy && res.sale && res.sale.id && !res.repeat) {
+          DB.setSoldBy(res.sale.id, form.soldBy);
+          res.sale = DB.getSales().find(function(x){ return x.id === res.sale.id; }) || res.sale;
+        }
         self._afterSave(res.sale, action, form);
       }, function(err) {
         self._setSaving(false);
@@ -928,6 +935,16 @@ var Sales = {
       return;
     }
     this._saveLocal(action, form);
+  },
+
+  // "Sold by" choice on the sale form: the business's staff, the signed-in user picked by default
+  _soldByField: function() {
+    var list = DB.staffList(), me = DB.staffMe();
+    if (!list.length) return '';
+    return '<div class="fg" style="margin-bottom:12px"><label class="fl">Sold by</label>'
+      + '<select class="fi" id="s-sold-by"><option value="">Not set</option>'
+      + list.map(function(x){ return '<option' + (me && me.name === x.name ? ' selected' : '') + '>' + Utils.esc(x.name) + '</option>'; }).join('')
+      + '</select></div>';
   },
 
   _setSaving: function(on) {
@@ -957,6 +974,8 @@ var Sales = {
       date:form.date, notes:form.notes,
       createdBy: (Auth.currentUser && Auth.currentUser.id) || null,
       createdByName: (Auth.currentUser && Auth.currentUser.name) || 'Unknown',
+      soldBy: form.soldBy || '',
+      soldById: form.soldBy ? ((DB.staffList().find(function(x){ return x.name === form.soldBy; }) || {}).id || null) : null,
       scan: form.scan ? Object.assign({ source: 'receipt_photo' }, form.scan) : undefined,
       location: form.location && form.location !== DB.mainLocationId() ? form.location : null,
       locationName: DB.locationName(form.location),
@@ -1050,7 +1069,10 @@ var Sales = {
       body: '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:14px;margin-bottom:12px">'
           + '<div style="font-size:16px;font-weight:800;color:var(--t1);margin-bottom:3px">'+Utils.esc(s.customer||'Walk-in')+'</div>'
           + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+Utils.esc(Sales.no(s))+' · '+Utils.date(s.date)+' · '+(s.payment||'Cash')+(s.customerPhone?' · '+Utils.esc(s.customerPhone):'')+'</div>'
-          + (s.createdByName ? '<div style="font-size:11px;color:var(--t3);margin-top:3px">By '+Utils.esc(s.createdByName)+'</div>' : '')
+          + ((DB.soldBy(s) || s.createdByName) ? '<div style="font-size:11px;color:var(--t3);margin-top:3px">'
+              + (DB.soldBy(s) ? 'Sold by <b style="color:var(--t2)">'+Utils.esc(DB.soldBy(s))+'</b>' : '')
+              + (s.createdByName && s.createdByName !== DB.soldBy(s) ? (DB.soldBy(s) ? ' · ' : '')+'Entered by '+Utils.esc(s.createdByName) : '')
+              + '</div>' : '')
           + '</div>'
           + Sales._scanInfo(s, cur)
           + '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:12px;margin-bottom:12px">'

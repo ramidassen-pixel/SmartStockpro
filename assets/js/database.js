@@ -95,6 +95,7 @@ var DB = {
     ['biz_monthly_statements','monthlyStatements'],
     ['biz_cash_entries','cashEntries'],
     ['biz_shipments','shipments'],
+    ['biz_closings','closings'],
   ],
 
   // ── Access token: refresh before it expires (Supabase tokens last ~1h) ───
@@ -481,7 +482,7 @@ var DB = {
       users: [], products: [], sales: [], customers: [], suppliers: [],
       expenses: [], employees: [], payroll: [], notifications: [],
       payments: [], allocations: [], purchaseOrders: [], grns: [],
-      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [], shipments: [],
+      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [], shipments: [], closings: [],
       monthlyStatements: [], businesses: [], branches: [], customRoles: [],
       auditLogs: [], activityLogs: [],
     };
@@ -494,7 +495,7 @@ var DB = {
     ['users','products','sales','customers','suppliers','expenses','employees','payroll',
      'notifications','payments','allocations','purchaseOrders','grns','supplierBills',
      'quotations','employeeLoans','businesses','branches','customRoles','auditLogs','activityLogs',
-     'stockMovements','monthlyStatements','cashEntries','shipments']
+     'stockMovements','monthlyStatements','cashEntries','shipments','closings']
       .forEach(function(k){ if (!Array.isArray(d[k])) d[k] = []; });
     if (!d.settings) d.settings = this._default().settings;
     return this._data;
@@ -754,6 +755,37 @@ var DB = {
 
   // ── Employees ─────────────────────────────────────────────────────────────
   getEmployees: function() { return this.get('employees') || []; },
+  // People who can be chosen as "Sold by" on a sale: active employees, plus the signed-in user if not one of them
+  staffList: function() {
+    var out = [], seen = {};
+    this.getEmployees().forEach(function(e){
+      var name = String(e.name || '').trim();
+      if (!name || (e.status && e.status !== 'active') || seen[name.toLowerCase()]) return;
+      seen[name.toLowerCase()] = true; out.push({ id: e.id, name: name });
+    });
+    out.sort(function(a, b){ return a.name.localeCompare(b.name); });
+    var me = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    if (me && !seen[me.toLowerCase()]) out.push({ id: 'user:' + (Auth.currentUser.id || ''), name: me });
+    return out;
+  },
+  // Who sold this sale: the chosen "Sold by", else the person who entered it if they are on the staff list
+  soldBy: function(s) {
+    if (!s) return '';
+    if (s.soldBy) return s.soldBy;
+    var c = String(s.createdByName || '').trim().toLowerCase();
+    var m = c && this.staffList().find(function(x){ return x.name.toLowerCase() === c; });
+    return m ? m.name : '';
+  },
+  // Set "Sold by" on a sale (name '' clears it)
+  setSoldBy: function(id, name) {
+    var st = this.staffList().find(function(x){ return x.name === name; });
+    this.updateSale(id, { soldBy: name || '', soldById: st ? st.id : null });
+  },
+  // The staff member matching the signed-in user (default "Sold by" on a new sale)
+  staffMe: function() {
+    var me = String((typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '').trim().toLowerCase();
+    return this.staffList().find(function(x){ return x.name.toLowerCase() === me; }) || null;
+  },
   addEmployee: function(e) {
     e.id = Utils.uid('E'); e.createdAt = Utils.today();
     var arr = this.get('employees'); arr.push(e); this.save();
@@ -845,15 +877,16 @@ var DB = {
     this._data.cashEntries = this.getCashEntries().filter(function(x){ return x.id !== id; }); this.save();
     this._pushDelete('biz_cash_entries', id);
   },
-  // Every money movement since the start date: [{date, account, amount (+in / −out), kind, label, ref}]
-  cashLedger: function() {
-    var self = this, start = this.cashStart(), out = [];
+  // Every money movement since the start date: [{date, account, amount (+in / −out), kind, label, ref, closingId}]
+  // `from` (optional) replaces the start date, e.g. the daily closing reads one day even before tracking started.
+  cashLedger: function(from) {
+    var self = this, start = from || this.cashStart(), out = [];
     if (!start) return out;
-    function add(date, account, amount, kind, label, ref, at) {
+    function add(date, account, amount, kind, label, ref, at, closingId) {
       date = String(date || '').slice(0, 10);
       amount = Math.round((parseFloat(amount) || 0) * 100) / 100;
       if (!account || !amount || date < start) return;
-      out.push({ date: date, account: account, amount: amount, kind: kind, label: label, ref: ref || '', at: at || '' });
+      out.push({ date: date, account: account, amount: amount, kind: kind, label: label, ref: ref || '', at: at || '', closingId: closingId || '' });
     }
     // Sales and the payments on them
     var paysBySale = {};
@@ -895,8 +928,8 @@ var DB = {
       }
       else if (e.type === 'owner_in')  add(e.date, e.account, e.amount, 'owner', 'Owner put money in' + note, e.id, e.createdAt);
       else if (e.type === 'owner_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'owner', 'Owner took money out' + note, e.id, e.createdAt);
-      else if (e.type === 'paid_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'paid_out', (e.label || 'Paid out') + note, e.id, e.createdAt);
-      else if (e.type === 'adjustment') add(e.date, e.account, e.amount, 'adjustment', 'Count adjustment' + note, e.id, e.createdAt);
+      else if (e.type === 'paid_out') add(e.date, e.account, -(parseFloat(e.amount) || 0), 'paid_out', (e.label || 'Paid out') + note, e.id, e.createdAt, e.closingId);
+      else if (e.type === 'adjustment') add(e.date, e.account, e.amount, 'adjustment', 'Count adjustment' + note, e.id, e.createdAt, e.closingId);
     });
     out.sort(function(a, b){
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
@@ -918,6 +951,28 @@ var DB = {
   drawerAccount: function() {
     var a = this.getCashAccounts().find(function(x){ return x.type === 'cash'; });
     return a ? a.id : null;
+  },
+
+  // ── Daily closings (modules/closing/closing.js) ──────────────────────────
+  // One saved record per date, id 'CL-YYYY-MM-DD'. status: 'closed' → 'approved'; 'open' = reopened by a manager.
+  // Once closed, only someone with "Approve Transactions" can change it (also enforced on the server).
+  getClosings: function() { return (this.get('closings') || []).slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }); },
+  getClosing: function(date) { return (this.get('closings') || []).find(function(c){ return c.date === date; }) || null; },
+  saveClosing: function(c) {
+    c.id = 'CL-' + c.date;
+    c.updatedAt = new Date().toISOString();
+    var arr = (this.get('closings') || []).filter(function(x){ return x.id !== c.id; });
+    arr.unshift(c); this.set('closings', arr);
+    this._push('biz_closings', c.id, c);
+    return c;
+  },
+  // Last closed or approved day before `date`
+  closingBefore: function(date) {
+    return this.getClosings().find(function(c){ return c.date < date && (c.status === 'closed' || c.status === 'approved'); }) || null;
+  },
+  // Cash entries the closing of `date` created (handed to manager, count difference)
+  closingEntries: function(closingId) {
+    return this.getCashEntries().filter(function(e){ return e.closingId === closingId; });
   },
 
   // ── Shipments (containers / imports) and landed costs ─────────────────────
