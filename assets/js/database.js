@@ -1075,6 +1075,10 @@ var DB = {
     this._push('biz_payments', p.id, p);
     return p;
   },
+  updatePayment: function(id, data) {
+    var arr = this.get('payments'), i = arr.findIndex(function(x){ return x.id===id; });
+    if (i > -1) { arr[i] = Object.assign({}, arr[i], data); this.save(); this._push('biz_payments', id, arr[i]); }
+  },
   getPaymentsForSale: function(saleId) { return this.getPayments().filter(function(p){ return p.saleId === saleId; }); },
   getPaymentsForCustomer: function(custId) { return this.getPayments().filter(function(p){ return p.customerId === custId; }); },
 

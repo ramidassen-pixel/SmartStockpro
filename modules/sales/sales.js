@@ -75,6 +75,7 @@ var Sales = {
         + '<div class="list-actions">'
         + '<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Sales.printReceipt(\''+s.id+'\')" title="Print">🖨</button>'
         + payBtn
+        + (Sales._canEdit() ? '<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Sales.openEdit(\''+s.id+'\')" title="Edit" aria-label="Edit invoice">✏️</button>' : '')
         + '<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Sales.del(\''+s.id+'\')">🗑</button>'
         + '</div></div></div>';
     }).join('');
@@ -405,18 +406,22 @@ var Sales = {
   },
 
   // ── NEW SALE FORM ──────────────────────────────────────────────────────────
-  openNewSale: function() {
+  openNewSale: function(editSale) {
     this.cart=[]; this.discount=0;
+    this._editId = editSale ? editSale.id : null;
+    this._editOrig = editSale ? JSON.parse(JSON.stringify(editSale)) : null;
     ReceiptScan.reset();
     var settings = DB.getSettings();
     var cur      = settings.currency || '$';
     var lrdRate  = settings.lrdRate  || 198; // LRD per 1 USD
 
     Modal.open({
-      title:'New Sale', sub:'Create invoice', barColor:'var(--ok)',
+      title: editSale ? 'Edit Invoice '+Utils.esc(Sales.no(editSale)) : 'New Sale',
+      sub: editSale ? 'Correct a mistake — stock and payment are updated when you save' : 'Create invoice',
+      barColor: editSale ? 'var(--in)' : 'var(--ok)',
       body:
         // ── Scan a paper receipt (fills the form below) ──────────
-        ReceiptScan.bar()
+        (editSale ? '' : ReceiptScan.bar())
         // ── Customer ─────────────────────────────────────────────
         + '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r12);padding:14px;margin-bottom:14px">'
         + '<div style="font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.12em;margin-bottom:10px">👤 Customer</div>'
@@ -512,7 +517,10 @@ var Sales = {
         + '<div class="fg"><label class="fl">Notes (optional)</label>'
         + '<input class="fi" id="s-notes" placeholder="Any extra information..."></div>',
 
-      footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+      footer: editSale
+        ? '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+          + '<button class="btn-primary" style="flex:1" onclick="Sales.saveEdit()">💾 Save Changes</button>'
+        : '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             + '<button class="btn-ghost" onclick="Sales.saveSale(\'new\')" style="color:var(--g);border-color:rgba(201,168,67,.3)">💾 Save &amp; New</button>'
             + '<button class="btn-primary" style="flex:1" onclick="Sales.saveSale(\'close\')">🧾 Save Invoice</button>',
     });
@@ -520,7 +528,161 @@ var Sales = {
     // Set default customer
     var nameEl = Utils.get('s-cust-name');
     if (nameEl) nameEl.value = 'Walk-in Customer';
+    if (editSale) this._fillEdit(editSale);
     this.updateTotals();
+  },
+
+  // ── EDIT A SAVED INVOICE ───────────────────────────────────────────────────
+  _canEdit: function() { return typeof Perms === 'undefined' || Perms.can('edit_sales'); },
+  // A day saved in Daily Closing is locked until a manager reopens it
+  _dayLocked: function(date) {
+    var c = DB.getClosing ? DB.getClosing(date) : null;
+    return !!(c && c.status !== 'open');
+  },
+  openEdit: function(id) {
+    var s = DB.getSales().find(function(x){ return x.id===id; }); if (!s) return;
+    if (!this._canEdit()) { Toast.show('You don\'t have permission to edit sales', 'err'); return; }
+    if (this._dayLocked(s.date)) { Toast.show(Utils.date(s.date)+' is closed in Daily Closing. Reopen that day first to edit this invoice.', 'err'); return; }
+    Modal.close();
+    var self = this;
+    setTimeout(function(){ self.openNewSale(s); }, 0);
+  },
+  // Put a saved invoice into the sale form
+  _fillEdit: function(s) {
+    var set = function(id, v){ var el = Utils.get(id); if (el) el.value = v == null ? '' : v; };
+    set('s-cust-name', s.customer || 'Walk-in Customer');
+    set('s-cust-id', s.customerId || '');
+    set('s-cust-phone', s.customerPhone || '');
+    set('s-inv-no', s.invoiceNo || '');
+    var ih = Utils.get('s-inv-hint'); if (ih) ih.textContent = 'Invoice number of this sale';
+    set('s-date', s.date || Utils.today());
+    var locs = {};
+    (s.items||[]).forEach(function(it){ locs[Sales._lineLoc(it, s)] = 1; });
+    var le = Utils.get('s-loc');
+    if (le) le.value = Object.keys(locs).length === 1 ? Object.keys(locs)[0] : Sales._lineLoc({}, s);
+    this.cart = (s.items||[]).map(function(it){
+      var p = DB.getProducts().find(function(x){ return x.id===it.id; });
+      return { id: it.id, name: it.name, qty: parseFloat(it.qty)||1, price: parseFloat(it.price)||0,
+               cost: it.cost != null ? it.cost : (p ? p.cost||0 : 0), unit: (p && p.unit) || 'Pcs', discount: 0,
+               loc: Sales._lineLoc(it, s) };
+    });
+    var dType = s.discountType === 'amount' ? 'amount' : 'percent';
+    var dVal = s.discountValue != null ? s.discountValue : (s.discount || 0);
+    set('s-disc-type', dType);
+    set('s-disc', parseFloat(dVal) > 0 ? dVal : '');
+    set('s-method', s.payment || 'Cash');
+    if (Utils.get('s-sold-by')) set('s-sold-by', DB.soldBy(s) || '');
+    // Fully paid stays "full payment" (it follows the new total); otherwise show what was paid
+    set('s-amt-paid', s.status === 'Paid' ? '' : (parseFloat(s.amountPaid)||0));
+    set('s-notes', s.notes || '');
+    this.renderCart();
+  },
+
+  saveEdit: function() {
+    var id = this._editId, old = DB.getSales().find(function(x){ return x.id===id; });
+    if (!old) { Toast.show('This invoice was deleted on another device', 'err'); Modal.close(); this.render(); return; }
+    if (!this.cart.length) { Toast.show('Add at least one product','err'); return; }
+    var date = Utils.val('s-date') || old.date || Utils.today();
+    if (this._dayLocked(old.date) || this._dayLocked(date)) {
+      Toast.show(Utils.date(this._dayLocked(old.date) ? old.date : date)+' is closed in Daily Closing. Reopen that day first.', 'err'); return;
+    }
+    var invNo = (Utils.val('s-inv-no')||'').trim() || old.invoiceNo || '';
+    if (invNo && DB.getSales().some(function(x){ return x.id !== id && (x.invoiceNo||'') === invNo; })) {
+      Toast.show('Invoice No. '+invNo+' is already used — change it to save', 'err'); return;
+    }
+    var items = this._formItems();
+    if (items.some(function(it){ return !(it.qty > 0); })) { Toast.show('Quantity must be more than 0', 'err'); return; }
+    var short = this._shortage(items);
+    if (short) { Toast.show(short, 'err'); return; }
+
+    var custName = (Utils.val('s-cust-name')||'').trim() || 'Walk-in Customer';
+    var custId   = Utils.val('s-cust-id') || null;
+    var custPhone = (Utils.val('s-cust-phone')||'').trim();
+    var method   = (Utils.get('s-method')||{value:'Cash'}).value || 'Cash';
+    var soldBy   = (Utils.val('s-sold-by')||'').trim();
+    var sub      = this.cart.reduce(function(a,i){ return a+(parseFloat(i.price)||0)*(parseInt(i.qty)||0); },0);
+    var disc     = this._formDisc(sub);
+    var total    = Math.round((sub - disc.amount) * 100) / 100;
+
+    // Money: payments taken after the sale stay; the sale's own payment follows the change
+    var pays   = DB.getPaymentsForSale(id);
+    var init   = pays.find(function(p){ return p.note === 'Initial payment'; }) || null;
+    var others = Math.round(pays.reduce(function(a,p){ return a + (p === init ? 0 : (parseFloat(p.amount)||0)); }, 0) * 100) / 100;
+    var amtStr = (Utils.val('s-amt-paid')||'').trim();
+    var paid   = amtStr === '' ? (method === 'Credit' ? others : total) : Math.max(0, parseFloat(amtStr)||0);
+    paid = Math.min(paid, total);
+    var cur = DB.getSettings().currency || '$';
+    if (paid < others - 0.005) {
+      Toast.show(Utils.cur(others,cur)+' was already received on this invoice after the sale, so Amount Paid can\'t be less than that', 'err'); return;
+    }
+    var balance = Math.round((total - paid) * 100) / 100;
+    var status  = balance <= 0.005 ? 'Paid' : paid > 0 ? 'Partial' : 'Credit';
+    if (status === 'Paid') { paid = total; balance = 0; }
+
+    var finalCustId = custId;
+    if (!finalCustId && custName.toLowerCase() !== 'walk-in customer') {
+      var nc = DB.findOrCreateCustomer(custName, custPhone);
+      if (nc) finalCustId = nc.id;
+    }
+    if (finalCustId && custPhone) {
+      var exc = DB.getCustomers().find(function(c){ return c.id===finalCustId; });
+      if (exc && (exc.phone||'') !== custPhone) DB.updateCustomer(finalCustId, { phone: custPhone });
+    }
+
+    // Stock: give back what the invoice took, take what it takes now (only the differences move)
+    var main = DB.mainLocationId(), delta = {};
+    (old.items||[]).forEach(function(it){
+      if (!it.id) return;
+      var k = it.id + '|' + Sales._lineLoc(it, old);
+      delta[k] = (delta[k]||0) - (parseFloat(it.qty)||0);
+    });
+    items.forEach(function(it){
+      if (!it.id) return;
+      var k = it.id + '|' + (it.location || main);
+      delta[k] = (delta[k]||0) + (parseFloat(it.qty)||0);
+    });
+    var label = 'Invoice ' + (invNo || id) + ' edited';
+    Object.keys(delta).forEach(function(k){
+      if (!delta[k]) return;
+      var parts = k.split('|');
+      DB.changeStock(parts[0], parts[1], -delta[k], { type: delta[k] > 0 ? 'sale' : 'return', refType: 'sale', refId: id,
+        note: label, customer: custName });
+    });
+
+    // The payment made with the sale
+    if (init) {
+      var upd = { amount: Math.round((paid - others) * 100) / 100, method: method, customerId: finalCustId || null };
+      if (init.account) upd.account = DB.accountForMethod(method) || init.account;
+      DB.updatePayment(init.id, upd);
+    }
+
+    // Customer totals
+    var oldT = parseFloat(old.total)||0;
+    if (old.customerId) {
+      var oc = DB.getCustomers().find(function(c){ return c.id===old.customerId; });
+      if (oc) DB.updateCustomer(oc.id, { totalSpent: Math.max(0,(oc.totalSpent||0)-oldT), purchases: Math.max(0,(oc.purchases||0)-1) });
+    }
+    if (finalCustId) {
+      var ncu = DB.getCustomers().find(function(c){ return c.id===finalCustId; });
+      if (ncu) DB.updateCustomer(ncu.id, { totalSpent: (ncu.totalSpent||0)+total, purchases: (ncu.purchases||0)+1 });
+    }
+
+    var defLoc = DB.hasLocations() ? Sales._loc() : null, defMain = DB._isMain(defLoc);
+    var who = (Auth.currentUser && Auth.currentUser.name) || 'Unknown';
+    DB.updateSale(id, {
+      invoiceNo: invNo || old.invoiceNo, customer: custName, customerId: finalCustId || null, customerPhone: custPhone,
+      items: items, subtotal: sub, discount: Math.round(disc.pct*100)/100, discountType: disc.type, discountValue: disc.value,
+      discountAmount: disc.amount, total: total, amountPaid: paid, balance: balance, payment: method, status: status,
+      date: date, notes: Utils.val('s-notes') || '',
+      soldBy: soldBy, soldById: soldBy ? ((DB.staffList().find(function(x){ return x.name === soldBy; }) || {}).id || null) : null,
+      location: defMain ? null : defLoc, locationName: DB.locationName(defMain ? main : defLoc),
+      editedAt: new Date().toISOString(), editedBy: who,
+    });
+    this._editId = null; this._editOrig = null;
+    Modal.close();
+    this.render();
+    try { Notifs.check(); } catch (e) {}
+    Toast.show('Invoice '+(invNo || id)+' updated ✓', 'ok');
   },
 
 
@@ -668,18 +830,21 @@ var Sales = {
   _locField: function() {
     if (!DB.hasLocations()) return '';
     var def = DB.getSettings().defaultSaleLocation || DB.mainLocationId();
-    return '<div class="fg" style="margin:12px 0 0"><label class="fl">Goods leave from</label>'
+    return '<div class="fg" style="margin:12px 0 0"><label class="fl">Goods leave from (default)</label>'
       + '<select class="fi" id="s-loc" onchange="Sales._onLocChange()">'
       + DB.getLocations().map(function(l){
           return '<option value="'+Utils.esc(l.id)+'"'+(l.id===def?' selected':'')+'>'+Utils.esc(l.name)+'</option>';
         }).join('')
-      + '</select><div style="font-size:10.5px;color:var(--t3);margin-top:4px">Stock is taken out of this location</div></div>';
+      + '</select><div style="font-size:10.5px;color:var(--t3);margin-top:4px">New products are taken from here. You can change it for each product below.</div></div>';
   },
   _loc: function() {
     var el = Utils.get('s-loc');
     return el && el.value ? el.value : DB.mainLocationId();
   },
   _onLocChange: function() {
+    // Changing the default moves every product already in the cart to it too
+    var loc = Sales._loc();
+    Sales.cart.forEach(function(i){ i.loc = loc; });
     var s = Utils.get('s-prod-search');
     if (s && s.value && Sales.onProdSearch) { try { Sales.onProdSearch(s.value); } catch(e){} }
     if (Sales.cart.length) Sales.renderCart();
@@ -694,14 +859,57 @@ var Sales = {
     });
     return parts.join(' · ');
   },
+  // Where one cart line's goods come from (lines without a choice use the default)
+  _itemLoc: function(item) {
+    return (item && item.loc) || Sales._loc();
+  },
+  // Stock this sale can use at a location: what is there now, plus (when editing) what
+  // the invoice already took from there, because that comes back when it is saved
+  _canUse: function(productId, loc) {
+    var p = DB.getProducts().find(function(x){ return x.id===productId; });
+    var have = p ? DB.stockAt(p, loc) : 0;
+    var orig = Sales._editOrig;
+    if (orig) (orig.items||[]).forEach(function(it){
+      if (it.id === productId && Sales._lineLoc(it, orig) === (DB._isMain(loc) ? DB.mainLocationId() : loc)) have += parseFloat(it.qty)||0;
+    });
+    return have;
+  },
+  // Location of a saved invoice line (older invoices only have one location for the whole sale)
+  _lineLoc: function(it, sale) {
+    var l = it.location || (sale && sale.location) || null;
+    return DB._isMain(l) ? DB.mainLocationId() : l;
+  },
+  setItemLoc: function(i, loc) {
+    var item = this.cart[i]; if (!item) return;
+    // The same product already in the cart from that location: join the two lines
+    var twin = this.cart.find(function(x, j){ return j!==i && x.id===item.id && Sales._itemLoc(x)===loc; });
+    if (twin) { twin.qty = (parseInt(twin.qty)||0) + (parseInt(item.qty)||0); this.cart.splice(i,1); }
+    else item.loc = loc;
+    this.renderCart();
+  },
+  // "Take from" choice under one cart line, with the stock at each location
+  _itemLocHtml: function(item, i) {
+    if (!DB.hasLocations() || !item.id) return '';
+    var sel = Sales._itemLoc(item);
+    var have = Sales._canUse(item.id, sel), short = have < (parseInt(item.qty)||0);
+    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">'
+      + '<label for="s-iloc-'+i+'" style="font-size:9px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.1em;font-family:var(--fm);flex-shrink:0">Take from</label>'
+      + '<select class="fi" id="s-iloc-'+i+'" onchange="Sales.setItemLoc('+i+',this.value)" style="padding:6px 8px;font-size:13px;font-weight:600">'
+      + DB.getLocations().map(function(l){
+          return '<option value="'+Utils.esc(l.id)+'"'+(l.id===sel?' selected':'')+'>'+Utils.esc(l.name)+' ('+Utils.num(Sales._canUse(item.id, l.id))+' available)</option>';
+        }).join('')
+      + '</select></div>'
+      + (short ? '<div style="font-size:11px;color:var(--er);font-weight:600;margin:-4px 0 10px">Only '+Utils.num(Math.max(0,have))+' available in '+Utils.esc(DB.locationName(sel))+'</div>' : '');
+  },
 
   addToCartById: function(id) {
     if (ReceiptScan.takePending(id)) return;   // picked for a scanned line that had no match
     var p = DB.getProducts().find(function(x){ return x.id===id; });
     if (!p) return;
-    var existing = this.cart.find(function(i){ return i.id===id; });
+    var loc = Sales._loc();
+    var existing = this.cart.find(function(i){ return i.id===id && Sales._itemLoc(i)===loc; });
     if (existing) { existing.qty++; }
-    else { this.cart.push({ id:p.id, name:p.name, qty:1, price:p.price, cost:p.cost||0, unit:p.unit||'Pcs', discount:0 }); }
+    else { this.cart.push({ id:p.id, name:p.name, qty:1, price:p.price, cost:p.cost||0, unit:p.unit||'Pcs', discount:0, loc:loc }); }
     this.renderCart();
     this.updateTotals();
     Toast.show(p.name + ' added ✓', 'ok');
@@ -744,6 +952,7 @@ var Sales = {
         + '<div style="font-size:13px;font-weight:700;color:var(--t1);flex:1;padding-right:8px">'+Utils.esc(item.name)+scanHtml+'</div>'
         + '<button onclick="Sales.removeItem('+i+')" style="width:22px;height:22px;border-radius:50%;background:var(--erb);border:1px solid var(--erbd);color:var(--er);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0">✕</button>'
         + '</div>'
+        + Sales._itemLocHtml(item, i)
         + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end">'
         + '<div><div style="font-size:9px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:5px;font-family:var(--fm)">Qty</div>'
         + '<div style="display:flex;align-items:center;gap:5px">'
@@ -894,7 +1103,7 @@ var Sales = {
       id: Utils.uid('INV'), invNo: invNo, custName: custName, custId: finalCustId, custPhone: custPhone,
       method: method, sub: sub, disc: disc, total: total, amtStr: _amtStr,
       date: Utils.val('s-date')||Utils.today(), notes: Utils.val('s-notes'),
-      items: this.cart.map(function(i){ return {id:i.id,name:i.name,price:i.price,cost:i.cost,qty:parseInt(i.qty)||1}; }),
+      items: this._formItems(),
       scan: scanMeta || null,
       location: DB.hasLocations() ? Sales._loc() : null,
       soldBy: soldBy,
@@ -935,6 +1144,34 @@ var Sales = {
       return;
     }
     this._saveLocal(action, form);
+  },
+
+  // Cart lines as saved on the invoice, each with the location its goods leave from
+  _formItems: function() {
+    var multi = DB.hasLocations();
+    return this.cart.map(function(i){
+      var loc = multi ? Sales._itemLoc(i) : null, main = DB._isMain(loc);
+      return { id:i.id, name:i.name, price:i.price, cost:i.cost, qty:parseInt(i.qty)||1,
+               location: main ? null : loc, locationName: DB.locationName(main ? DB.mainLocationId() : loc) };
+    });
+  },
+  // First product there isn't enough of at its location (as this device knows it), or ''
+  _shortage: function(items) {
+    var need = {};
+    items.forEach(function(it){
+      if (!it.id) return;
+      var k = it.id + '|' + (it.location || DB.mainLocationId());
+      need[k] = (need[k] || 0) + (parseInt(it.qty)||0);
+    });
+    var msg = '';
+    Object.keys(need).some(function(k){
+      var parts = k.split('|'), have = Sales._canUse(parts[0], parts[1]);
+      if (need[k] <= have) return false;
+      var p = DB.getProducts().find(function(x){ return x.id===parts[0]; });
+      msg = 'Not enough ' + (p ? p.name : 'stock') + ' in ' + DB.locationName(parts[1]) + ': only ' + Utils.num(Math.max(0, have)) + ' there (you entered ' + Utils.num(need[k]) + ')';
+      return true;
+    });
+    return msg;
   },
 
   // "Sold by" choice on the sale form: the business's staff, the signed-in user picked by default
@@ -986,7 +1223,7 @@ var Sales = {
         note:'Initial payment', invoiceRef:sale.id });
     }
     form.items.forEach(function(item){
-      DB.changeStock(item.id, form.location, -(parseInt(item.qty)||0), null);
+      DB.changeStock(item.id, item.location || form.location, -(parseInt(item.qty)||0), null);
     });
     this._afterSave(sale, action, form);
   },
@@ -1039,7 +1276,8 @@ var Sales = {
     var itemsHtml = (s.items||[]).map(function(item){
       return '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)">'
         + '<div style="flex:1"><div style="font-size:13px;font-weight:600;color:var(--t1)">'+Utils.esc(item.name)+'</div>'
-        + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+item.qty+' × '+Utils.cur(item.price,cur)+'</div></div>'
+        + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+item.qty+' × '+Utils.cur(item.price,cur)
+        + (DB.hasLocations() ? ' · from '+Utils.esc(item.locationName || s.locationName || DB.locationName(Sales._lineLoc(item, s))) : '')+'</div></div>'
         + '<div style="font-size:14px;font-weight:700;color:var(--g)">'+Utils.cur(item.price*item.qty,cur)+'</div></div>';
     }).join('');
 
@@ -1073,6 +1311,7 @@ var Sales = {
               + (DB.soldBy(s) ? 'Sold by <b style="color:var(--t2)">'+Utils.esc(DB.soldBy(s))+'</b>' : '')
               + (s.createdByName && s.createdByName !== DB.soldBy(s) ? (DB.soldBy(s) ? ' · ' : '')+'Entered by '+Utils.esc(s.createdByName) : '')
               + '</div>' : '')
+          + (s.editedAt ? '<div style="font-size:11px;color:var(--in);margin-top:3px">✏️ Edited'+(s.editedBy?' by '+Utils.esc(s.editedBy):'')+' · '+new Date(s.editedAt).toLocaleString()+'</div>' : '')
           + '</div>'
           + Sales._scanInfo(s, cur)
           + '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:12px;margin-bottom:12px">'
@@ -1086,6 +1325,7 @@ var Sales = {
           + '</div>'
           + paymentsHtml,
       footer: '<button class="btn-ghost" onclick="Modal.close()">Close</button>'
+            + (Sales._canEdit() ? '<button class="btn-ghost" onclick="Sales.openEdit(\''+id+'\')" style="padding:10px 14px">✏️ Edit</button>' : '')
             + '<button class="btn-ghost" onclick="Sales._printById(this)" data-id="'+id+'" style="padding:10px 14px">🖨 Print</button>'
             + footerPayBtn,
     });
