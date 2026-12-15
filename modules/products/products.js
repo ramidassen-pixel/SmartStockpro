@@ -80,6 +80,7 @@ var Products = {
         <div class="list-info">
           <div class="list-name">${Utils.esc(p.name)}</div>
           <div class="list-meta"><span class="badge badge-gold">${Utils.esc(p.category||'—')}</span> · SKU: ${Utils.esc(p.sku||'—')}</div>
+          ${DB.hasLocations() ? `<div style="font-size:10.5px;color:var(--t3);margin-top:3px">📍 ${Locations.breakdown(p)}</div>` : ''}
           <div style="margin-top:5px"><div class="progress"><div class="progress-fill" style="width:${Math.min(100,Math.max(3,Utils.pct(p.qty,(p.lowLevel||5)*4)))}%;background:${p.qty===0?'var(--err)':p.qty<=(p.lowLevel||5)?'var(--warn)':'var(--ok)'}"></div></div></div>
         </div>
         <div class="list-right">
@@ -148,7 +149,7 @@ var Products = {
           <select class="fi" id="pf-cat" onchange="Products.regenSku()">${cats.map(c=>`<option${p.category===c?' selected':''}>${c}</option>`).join('')}</select></div>
       </div>
       <div class="form-row-3">
-        <div class="fg"><label class="fl">${DB.hasLocations() ? 'Total quantity *' : 'Quantity *'}</label>
+        <div class="fg"><label class="fl">${DB.hasLocations() && p.id ? 'Total quantity *' : 'Quantity *'}</label>
           <input class="fi" id="pf-qty" type="number" value="${p.qty||0}" min="0">
           ${DB.hasLocations() && p.id ? `<div style="font-size:10.5px;color:var(--t3);margin-top:4px">${Locations.breakdown(p)} · a change here goes to ${Utils.esc(DB.getLocations()[0].name)}</div>` : ''}</div>
         <div class="fg"><label class="fl">Cost Price</label>
@@ -156,6 +157,9 @@ var Products = {
         <div class="fg"><label class="fl">Selling Price *</label>
           <input class="fi" id="pf-price" type="number" step="0.01" value="${p.price||0}" min="0"></div>
       </div>
+      ${DB.hasLocations() && !p.id ? `<div class="fg"><label class="fl">📍 Stock location *</label>
+        ${Locations.select('pf-loc')}
+        <div style="font-size:10.5px;color:var(--t3);margin-top:4px">The quantity above is put in this location</div></div>` : ''}
       <div class="form-row">
         <div class="fg"><label class="fl">Low Stock Alert</label>
           <input class="fi" id="pf-low" type="number" value="${p.lowLevel||5}" min="0"></div>
@@ -251,7 +255,7 @@ var Products = {
             style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 12px;border:0;border-top:1px solid var(--bd);background:none;color:inherit;cursor:pointer;font:inherit">
             <span style="flex:1;min-width:0">
               <span style="display:block;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${Utils.esc(p.name)}</span>
-              <span style="display:block;font-size:11px;color:var(--t3)">${Utils.esc(p.category||'')} · ${Utils.cur(p.price)}</span>
+              <span style="display:block;font-size:11px;color:var(--t3)">${Utils.esc(p.category||'')} · ${Utils.cur(p.price)}${DB.hasLocations() ? ' · 📍 ' + Locations.breakdown(p) : ''}</span>
             </span>
             <span style="font-size:12px;font-weight:700;white-space:nowrap;color:${low ? 'var(--er)' : 'var(--ok)'}">${Utils.num(qty)} ${Utils.esc(p.unit||'')} in stock</span>
           </button>`;
@@ -458,7 +462,17 @@ var Products = {
       status: 'active',
     };
     if (this.editId) { DB.updateProduct(this.editId, data); Toast.show('Product updated ✓','ok'); }
-    else { DB.addProduct(data); Toast.show('Product added ✓','ok'); }
+    else {
+      // Put the opening quantity at the chosen location (Store or a warehouse)
+      const loc = (Utils.get('pf-loc')||{}).value || '';
+      if (loc && qty > 0 && loc !== DB.mainLocationId()) {
+        const added = DB.addProduct(Object.assign({}, data, { qty: 0 }));
+        DB.changeStock(added.id, loc, qty, { type: 'grn', refType: 'manual', note: 'Opening stock' });
+      } else {
+        DB.addProduct(data);
+      }
+      Toast.show('Product added ✓' + (DB.hasLocations() && qty > 0 ? ' — ' + Utils.num(qty) + ' in ' + DB.locationName(loc || DB.mainLocationId()) : ''), 'ok');
+    }
     this._photoData = null;
     Modal.close();
     this.render();
