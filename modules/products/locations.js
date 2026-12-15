@@ -195,6 +195,7 @@ var Locations = {
 
   // ── Transfer: move one or more products between two locations ───────────
   openTransfer: function(productId) {
+    if (typeof Perms !== 'undefined' && !Perms.need('manage_inventory')) return;
     var locs = DB.getLocations();
     Locations._tr = [];
     var p = productId ? DB.getProducts().find(function(x){ return x.id === productId; }) : null;
@@ -245,6 +246,7 @@ var Locations = {
     }).join('') + '</div>';
   },
   saveTransfer: function() {
+    if (typeof Perms !== 'undefined' && !Perms.need('manage_inventory')) return;
     var from = (Utils.get('tr-from')||{}).value, to = (Utils.get('tr-to')||{}).value;
     var note = (Utils.val('tr-note') || '').trim();
     if (from === to) { Toast.show('Choose two different locations', 'err'); return; }

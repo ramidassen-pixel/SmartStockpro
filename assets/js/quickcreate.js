@@ -67,6 +67,7 @@ var QuickCreate = {
   // ── QUICK PRODUCT ──────────────────────────────────────────────────────────
   // callbackFn receives the new product object after save
   quickProduct: function(callbackFn) {
+    if (typeof Perms !== 'undefined' && !Perms.need('create_products')) return;
     var suppliers = DB.getSuppliers();
     var suppOpts = '<option value="">— select supplier —</option>'
       + suppliers.map(function(s){ return '<option value="'+s.id+'">'+Utils.esc(s.name)+'</option>'; }).join('');
