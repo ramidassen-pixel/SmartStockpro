@@ -130,6 +130,13 @@ var Perms = {
     return false;
   },
 
+  // Like can(), but tells the user when they are not allowed. Use as: if (!Perms.need('edit_products')) return;
+  need: function(permKey) {
+    if (Perms.can(permKey)) return true;
+    try { Toast.show('You don’t have permission to ' + (PERMISSIONS[permKey] || permKey).toLowerCase() + ' — ask the owner', 'err'); } catch(e) {}
+    return false;
+  },
+
   // Get role display info
   getRoleInfo: function(role) {
     return ROLE_PRESETS[role] || { label: role || 'User', color: 'var(--t2)', bg: 'var(--bg3)', icon: '👤' };

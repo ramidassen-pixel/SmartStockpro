@@ -16,8 +16,8 @@ var Products = {
           <div class="page-sub">${active.length} products · ${low} low · ${out} out</div></div>
         <div class="page-actions">
           <button class="btn-ghost btn-sm" onclick="Products.openScanner()" title="Scan barcode">📷</button>
-          <button class="btn-ghost btn-sm" onclick="Products.openCount()" title="Count stock">📋 Count</button>
-          <button class="btn-primary btn-sm" onclick="Products.openAddModal()">+ Add</button>
+          ${this._can('manage_inventory') ? `<button class="btn-ghost btn-sm" onclick="Products.openCount()" title="Count stock">📋 Count</button>` : ''}
+          ${this._can('create_products') ? `<button class="btn-primary btn-sm" onclick="Products.openAddModal()">+ Add</button>` : ''}
         </div>
       </div>
       <div class="search-bar">
@@ -31,6 +31,7 @@ var Products = {
         ${cats.map(c=>`<div class="chip${this.catFilter===c?' active':''}" style="${this.catFilter===c?'':'opacity:.7'}" onclick="Products.setCatFilter('${Utils.esc(c)}')">${c==='All'?'🗂 All Categories':Products._catIcon(c)+' '+c}</div>`).join('')}
         <div class="chip" style="background:var(--bg3);color:var(--t3)" onclick="Products.manageCategories()">⚙️ Manage</div>
       </div>
+      <div id="prod-value"></div>
       <div id="prod-list" class="sec"></div>`;
     this._renderList();
   },
@@ -65,10 +66,12 @@ var Products = {
     });
     const el = Utils.get('prod-list');
     if (!el) return;
+    this._renderValue(all, cur);
     if (!all.length) {
       el.innerHTML = '<div class="empty"><div class="empty-icon">📦</div><div class="empty-title">No products found</div><div class="empty-sub">Try a different filter or add a product</div></div>';
       return;
     }
+    const canEdit = this._can('edit_products'), canDel = this._can('delete_products'), canMoney = this._can('view_financial');
     el.innerHTML = `<div class="card">${all.map(p=>{
       const st = p.qty===0?'Out of Stock':p.qty<=(p.lowLevel||5)?'Low Stock':'In Stock';
       const margin = p.price>0 ? Math.round(((p.price-p.cost)/p.price)*100) : 0;
@@ -76,7 +79,7 @@ var Products = {
       const thumb = p.photo
         ? `<img src="${p.photo}" style="width:100%;height:100%;object-fit:cover;border-radius:var(--r10)">`
         : (p.emoji||this._catIcon(p.category));
-      return `<div class="list-item" onclick="Products.openEditModal('${p.id}')">
+      return `<div class="list-item" ${canEdit ? `onclick="Products.openEditModal('${p.id}')"` : ''}>
         <div class="list-icon" style="background:var(--goldbg);font-size:20px;overflow:hidden;padding:0">${thumb}</div>
         <div class="list-info">
           <div class="list-name">${Utils.esc(p.name)}</div>
@@ -87,17 +90,57 @@ var Products = {
         <div class="list-right">
           <div class="list-val">${Utils.cur(p.price,cur)}</div>
           ${lrdLine}
-          <div style="font-size:10px;color:var(--ok);margin-top:2px">${margin}% margin</div>
+          ${canMoney ? `<div style="font-size:10px;color:var(--ok);margin-top:2px">${margin}% margin</div>` : ''}
           <div style="margin-top:3px">${Utils.statusBadge(st)}</div>
           <div class="list-actions">
-            <button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Products.openEditModal('${p.id}')">✏️</button>
-            <button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Products.del('${p.id}','${Utils.esc(p.name)}')">🗑</button>
+            ${canEdit ? `<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Products.openEditModal('${p.id}')">✏️</button>` : ''}
+            ${canDel ? `<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Products.del('${p.id}','${Utils.esc(p.name)}')">🗑</button>` : ''}
           </div>
         </div>
       </div>`;}).join('')}</div>`;
   },
 
+  // ── STOCK VALUE (for the products listed, so it follows the filters) ─────
+  _renderValue(list, cur) {
+    const box = Utils.get('prod-value');
+    if (!box) return;
+    if (!this._can('view_financial')) { box.innerHTML = ''; return; }
+    const n = v => parseFloat(v) || 0;
+    let atCost = 0, atPrice = 0, units = 0, noCost = 0;
+    list.forEach(p => {
+      const q = Math.max(0, n(p.qty)); units += q;
+      atCost += q * n(p.cost); atPrice += q * n(p.price);
+      if (q > 0 && !n(p.cost)) noCost++;
+    });
+    const filtered = this.filter !== 'All' || this.catFilter !== 'All' || this.search;
+    let byLoc = '';
+    if (DB.hasLocations()) {
+      byLoc = DB.getLocations().map(l => {
+        const v = list.reduce((a, p) => a + Math.max(0, DB.stockAt(p, l.id)) * n(p.cost), 0);
+        return Utils.esc(l.name) + ': <b>' + Utils.cur(v, cur) + '</b>';
+      }).join(' · ');
+    }
+    const tile = (label, val, color) => `<div style="flex:1;min-width:0">
+        <div style="font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em">${label}</div>
+        <div style="font-size:16px;font-weight:800;color:${color||'var(--t1)'};white-space:nowrap">${val}</div></div>`;
+    box.innerHTML = `<div class="card card-body" style="margin:0 0 10px">
+      <div style="font-size:11px;color:var(--t3);margin-bottom:6px">📦 Stock value${filtered ? ' — products shown' : ''} · ${Utils.num(units)} units</div>
+      <div style="display:flex;gap:10px">
+        ${tile('At cost', Utils.cur(atCost, cur))}
+        ${tile('At selling price', Utils.cur(atPrice, cur))}
+        ${tile('Profit if all sold', Utils.cur(atPrice - atCost, cur), 'var(--ok)')}
+      </div>
+      ${byLoc ? `<div style="font-size:11px;color:var(--t3);margin-top:6px">📍 At cost — ${byLoc}</div>` : ''}
+      ${noCost ? `<div style="font-size:11px;color:var(--wa);margin-top:4px">⚠ ${noCost} product${noCost>1?'s have':' has'} stock but no cost price — the value at cost is too low</div>` : ''}
+    </div>`;
+  },
+
+  // ── PERMISSIONS ─────────────────────────────────────────────────────────
+  _can(k)  { return typeof Perms === 'undefined' || Perms.can(k); },
+  _need(k) { return typeof Perms === 'undefined' || Perms.need(k); },
+
   openAddModal() {
+    if (!this._need('create_products')) return;
     this.editId = null;
     this._photoData = null;
     Modal.open({
@@ -110,6 +153,7 @@ var Products = {
   },
 
   openEditModal(id) {
+    if (!this._need('edit_products')) return;
     this.editId = id;
     const p = DB.getProducts().find(x=>x.id===id);
     if (!p) return;
@@ -269,6 +313,7 @@ var Products = {
   // that are filled in and differ from the app are saved, each as a
   // 'count' stock movement at the chosen location.
   openCount() {
+    if (!this._need('manage_inventory')) return;
     const locSel = DB.hasLocations()
       ? `<div class="fg"><label class="fl">📍 Location being counted</label>${Locations.select('sc-loc', null, 'Products._countLocChanged()')}</div>` : '';
     Modal.open({
@@ -352,6 +397,7 @@ var Products = {
   },
 
   saveCount() {
+    if (!this._need('manage_inventory')) return;
     const changes = this._countChanges();
     if (!changes.length) { Toast.show('Nothing to save — no count differs from the app', 'warn'); return; }
     const loc = this._countLoc();
@@ -366,6 +412,7 @@ var Products = {
   },
 
   pickExisting(id) {
+    if (!this._need('manage_inventory')) return;
     const p = DB.getProducts().find(x => x.id === id);
     if (!p) return;
     Modal.close();
@@ -496,6 +543,7 @@ var Products = {
 
   // ── CATEGORY MANAGEMENT ─────────────────────────────────────────────────
   manageCategories() {
+    if (!this._need('edit_products')) return;
     const cats = DB.getCategories();
     Modal.open({
       title:'⚙️ Manage Categories', barColor:'var(--g)',
@@ -542,6 +590,7 @@ var Products = {
   },
 
   save(andNew) {
+    if (!this._need(this.editId ? 'edit_products' : 'create_products')) return;
     const name  = Utils.val('pf-name');
     const price = parseFloat(Utils.val('pf-price')||0);
     const qty   = parseInt(Utils.val('pf-qty')||0);
@@ -600,6 +649,7 @@ var Products = {
   },
 
   del(id, name) {
+    if (!this._need('delete_products')) return;
     confirmDel(`Delete "${name}"?`, () => {
       DB.deleteProduct(id);
       Toast.show('Product deleted','warn');

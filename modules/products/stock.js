@@ -93,71 +93,91 @@ var Stock = {
   },
 
   /* ── Manual stock adjustment ───────────────────────────────── */
-  openAdjust: function() {
-    var prods = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
-    var opts  = prods.map(function(p){
-      return '<option value="'+p.id+'">'+Utils.esc(p.name)+' ('+p.qty+' in stock)</option>';
+  openAdjust: function() { Stock._openAdjustForm(null, 'adjustment'); },
+  // Restock one product (from the stock list or from Add Product's suggestions)
+  openAdjustProduct: function(prodId) { Stock._openAdjustForm(prodId, 'grn'); },
+
+  _openAdjustForm: function(prodId, type) {
+    if (typeof Perms !== 'undefined' && !Perms.need('manage_inventory')) return;
+    var prods = DB.getProducts().filter(function(p){ return p.status!=='inactive'; })
+      .sort(function(a,b){ return String(a.name).localeCompare(String(b.name)); });
+    if (!prodId && prods.length) prodId = prods[0].id;
+    var p = prods.find(function(x){ return x.id===prodId; }) || {};
+    var opts = prods.map(function(x){
+      return '<option value="'+x.id+'"'+(x.id===prodId?' selected':'')+'>'+Utils.esc(x.name)+' ('+Utils.num(x.qty)+' in stock)</option>';
     }).join('');
+    var supps = DB.getSuppliers ? DB.getSuppliers() : [];
+    var suppOpts = '<option value="">— No supplier / not recorded —</option>'
+      + supps.map(function(s){ return '<option value="'+s.id+'"'+(s.id===p.defaultSupplierId?' selected':'')+'>'+Utils.esc(s.name)+'</option>'; }).join('');
+    var types = [['grn','📥 Stock Received (Purchase)'],['adjustment','✏️ Manual Adjustment'],['return','↩️ Customer Return'],['damage','💔 Damage / Loss']];
 
     Modal.open({
-      title: '📦 Stock Adjustment', barColor: 'var(--in)',
+      title: p.id && type==='grn' ? '📦 Restock: '+Utils.esc(p.name) : '📦 Stock Adjustment',
+      barColor: type==='grn' ? 'var(--ok)' : 'var(--in)',
       body:
         '<div class="fg"><label class="fl">Product *</label>'
-        + '<select class="fi" id="adj-prod">'+opts+'</select></div>'
+        + '<select class="fi" id="adj-prod" onchange="Stock._adjProdChanged()">'+opts+'</select></div>'
         + (DB.hasLocations() ? '<div class="fg"><label class="fl">Location *</label>'+Locations.select('adj-loc')+'</div>' : '')
         + '<div class="form-row">'
         + '<div class="fg"><label class="fl">Type *</label>'
-        + '<select class="fi" id="adj-type">'
-        + '<option value="adjustment">✏️ Manual Adjustment</option>'
-        + '<option value="grn">📥 Stock Received (Purchase)</option>'
-        + '<option value="return">↩️ Customer Return</option>'
-        + '<option value="damage">💔 Damage / Loss</option>'
+        + '<select class="fi" id="adj-type" onchange="Stock._adjTypeChanged()">'
+        + types.map(function(t){ return '<option value="'+t[0]+'"'+(t[0]===type?' selected':'')+'>'+t[1]+'</option>'; }).join('')
         + '</select></div>'
-        + '<div class="fg"><label class="fl">Quantity *</label>'
-        + '<input class="fi" id="adj-qty" type="number" placeholder="e.g. 10 or -5"></div>'
+        + '<div class="fg"><label class="fl" id="adj-qty-lbl">Quantity *</label>'
+        + '<input class="fi" id="adj-qty" type="number" placeholder="0" oninput="Stock._adjPreview()"></div>'
         + '</div>'
-        + '<div class="fg"><label class="fl">Note / Reason</label>'
-        + '<input class="fi" id="adj-note" placeholder="e.g. Received from supplier, damaged in storage..."></div>'
-        + '<div class="fg"><label class="fl">Date</label>'
-        + '<input class="fi" id="adj-date" type="date" value="'+Utils.today()+'"></div>',
-      footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
-            + '<button class="btn-primary" style="flex:1" onclick="Stock.saveAdjust()">✓ Save Adjustment</button>',
-    });
-  },
-
-  openAdjustProduct: function(prodId, prodName) {
-    var prods = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
-    var opts  = prods.map(function(p){
-      return '<option value="'+p.id+'"'+(p.id===prodId?' selected':'')+'>'+Utils.esc(p.name)+' ('+p.qty+' in stock)</option>';
-    }).join('');
-
-    Modal.open({
-      title: '📦 Restock: '+Utils.esc(prodName), barColor: 'var(--ok)',
-      body:
-        '<div class="fg"><label class="fl">Product</label>'
-        + '<select class="fi" id="adj-prod">'+opts+'</select></div>'
-        + (DB.hasLocations() ? '<div class="fg"><label class="fl">Location *</label>'+Locations.select('adj-loc')+'</div>' : '')
+        + '<div id="adj-grn">'
         + '<div class="form-row">'
-        + '<div class="fg"><label class="fl">Type</label>'
-        + '<select class="fi" id="adj-type">'
-        + '<option value="grn" selected>📥 Stock Received</option>'
-        + '<option value="adjustment">✏️ Manual Adjustment</option>'
-        + '<option value="return">↩️ Customer Return</option>'
-        + '<option value="damage">💔 Damage / Loss</option>'
-        + '</select></div>'
-        + '<div class="fg"><label class="fl">Quantity to Add *</label>'
-        + '<input class="fi" id="adj-qty" type="number" placeholder="0" min="1"></div>'
+        + '<div class="fg"><label class="fl">Cost price per unit *</label>'
+        + '<input class="fi" id="adj-cost" type="number" step="0.01" min="0" value="'+(parseFloat(p.cost)||0)+'" oninput="Stock._adjPreview()"></div>'
+        + '<div class="fg"><label class="fl">Supplier</label>'
+        + '<select class="fi" id="adj-supp">'+suppOpts+'</select></div>'
+        + '</div>'
+        + '<div id="adj-avg" style="font-size:11px;color:var(--t3);margin:-4px 0 10px"></div>'
         + '</div>'
         + '<div class="fg"><label class="fl">Note</label>'
-        + '<input class="fi" id="adj-note" placeholder="e.g. Received from supplier..."></div>'
+        + '<input class="fi" id="adj-note" placeholder="e.g. Delivery note no., damaged in storage..."></div>'
         + '<div class="fg"><label class="fl">Date</label>'
         + '<input class="fi" id="adj-date" type="date" value="'+Utils.today()+'"></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             + '<button class="btn-primary" style="flex:1" onclick="Stock.saveAdjust()">✓ Save</button>',
     });
+    Stock._adjTypeChanged();
+  },
+
+  _adjProd: function() {
+    var id = (Utils.get('adj-prod')||{value:''}).value;
+    return DB.getProducts().find(function(p){ return p.id===id; });
+  },
+  _adjTypeChanged: function() {
+    var t = (Utils.get('adj-type')||{value:''}).value, g = Utils.get('adj-grn'), l = Utils.get('adj-qty-lbl');
+    if (g) g.style.display = t==='grn' ? '' : 'none';
+    if (l) l.textContent = t==='adjustment' ? 'Quantity * (e.g. 10 or -5)' : t==='damage' ? 'Quantity lost *' : 'Quantity to add *';
+    Stock._adjPreview();
+  },
+  _adjProdChanged: function() {
+    var p = Stock._adjProd(), c = Utils.get('adj-cost'), s = Utils.get('adj-supp');
+    if (p && c) c.value = parseFloat(p.cost)||0;
+    if (p && s && p.defaultSupplierId) s.value = p.defaultSupplierId;
+    Stock._adjPreview();
+  },
+  // The cost price becomes the weighted average of the stock on hand and this delivery
+  _avgCost: function(p, qty, cost) {
+    var oldQty = Math.max(0, parseFloat(p.qty)||0), oldCost = parseFloat(p.cost)||0;
+    return (oldQty + qty) > 0 ? (oldQty*oldCost + qty*cost) / (oldQty + qty) : cost;
+  },
+  _adjPreview: function() {
+    var el = Utils.get('adj-avg'), p = Stock._adjProd();
+    if (!el || !p) return;
+    var qty = parseFloat(Utils.val('adj-qty'))||0, cost = parseFloat(Utils.val('adj-cost'));
+    if (qty <= 0 || isNaN(cost)) { el.innerHTML = 'Pick a supplier to list this delivery under Suppliers › Goods received, so its bill can be recorded.'; return; }
+    var avg = Stock._avgCost(p, qty, cost);
+    el.innerHTML = 'Delivery value: <b>'+Utils.cur(qty*cost)+'</b> · cost price becomes <b>'+Utils.cur(avg)+'</b>'
+      + ((parseFloat(p.cost)||0) !== Math.round(avg*100)/100 ? ' (was '+Utils.cur(p.cost||0)+')' : '');
   },
 
   saveAdjust: function() {
+    if (typeof Perms !== 'undefined' && !Perms.need('manage_inventory')) return;
     var prodId = (Utils.get('adj-prod')||{value:''}).value;
     var type   = (Utils.get('adj-type')||{value:'adjustment'}).value;
     var qty    = parseInt(Utils.val('adj-qty'))||0;
@@ -167,22 +187,50 @@ var Stock = {
     if (!prodId) { Toast.show('Select a product','err'); return; }
     if (!qty)    { Toast.show('Enter quantity','err'); return; }
 
-    // Damage/loss = negative
+    // Damage/loss = negative; received/returned = positive
     if (type === 'damage' && qty > 0) qty = -qty;
+    if ((type === 'grn' || type === 'return') && qty < 0) qty = -qty;
 
-    var prods = DB.getProducts();
-    var idx   = prods.findIndex(function(p){ return p.id===prodId; });
-    if (idx < 0) { Toast.show('Product not found','err'); return; }
+    var p = DB.getProducts().find(function(x){ return x.id===prodId; });
+    if (!p) { Toast.show('Product not found','err'); return; }
 
     var loc    = (Utils.get('adj-loc')||{value:''}).value || DB.mainLocationId();
-    var oldQty = parseFloat(prods[idx].qty)||0;
-    // changeStock also uploads the change and records the movement
-    DB.changeStock(prodId, loc, qty, { type: type, refType: 'manual', date: date, note: note || type });
-    var newQty = parseFloat((DB.getProducts().find(function(p){ return p.id===prodId; })||{}).qty)||0;
+    var oldQty = parseFloat(p.qty)||0, oldCost = parseFloat(p.cost)||0;
+    var mv = { type: type, refType: 'manual', date: date, note: note || type, unitCost: oldCost };
+    var extra = null, grn = null;
 
-    Toast.show(prods[idx].name + ': ' + oldQty + ' → ' + newQty + ' ✓', 'ok');
+    if (type === 'grn') {
+      var cost = parseFloat(Utils.val('adj-cost'));
+      if (isNaN(cost) || cost < 0) { Toast.show('Enter the cost price per unit','err'); return; }
+      var suppId = (Utils.get('adj-supp')||{value:''}).value;
+      var supp = suppId ? (DB.getSuppliers()||[]).find(function(s){ return s.id===suppId; }) : null;
+      if (supp) {
+        // Same record Suppliers › Receive Stock makes, so the bill can be recorded against it
+        grn = DB.addGRN({
+          supplier: supp.name, supplierId: supp.id, poRef: null,
+          items: [{ id: p.id, name: p.name, orderedQty: 0, receivedQty: qty, costPrice: cost, condition: 'Good' }],
+          total: qty * cost, date: date, deliveryRef: note, status: 'Confirmed',
+          location: loc, locationName: DB.locationName(loc),
+        });
+      }
+      mv = { type: 'grn', refType: grn ? 'grn' : 'manual', refId: grn ? grn.id : undefined, date: date,
+             note: (supp ? 'Received from ' + supp.name : 'Stock received') + (note ? ' · ' + note : ''),
+             unitCost: cost, supplierId: supp ? supp.id : undefined, supplierName: supp ? supp.name : undefined };
+      extra = { cost: parseFloat(Stock._avgCost(p, qty, cost).toFixed(4)) };
+      if (supp && !p.defaultSupplierId) extra.defaultSupplierId = supp.id;
+    }
+
+    // changeStock also uploads the change and records the movement
+    DB.changeStock(prodId, loc, qty, mv, extra);
+    var np = DB.getProducts().find(function(x){ return x.id===prodId; }) || {};
+    var newQty = parseFloat(np.qty)||0;
+
+    Toast.show(p.name + ': ' + oldQty + ' → ' + newQty + ' ✓'
+      + (extra && Math.abs((parseFloat(np.cost)||0) - oldCost) > 0.005 ? ' · cost now ' + Utils.cur(np.cost) : '')
+      + (grn ? ' · bill to record under Suppliers' : ''), 'ok');
     Modal.close();
     Stock.render();
     if (typeof Products !== 'undefined') Products.render(); // restock started from Add Product
+    if (grn && typeof Supply !== 'undefined' && Supply.render) Supply.render();
   },
 };
