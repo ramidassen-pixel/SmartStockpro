@@ -16,6 +16,7 @@ var Products = {
           <div class="page-sub">${active.length} products · ${low} low · ${out} out</div></div>
         <div class="page-actions">
           <button class="btn-ghost btn-sm" onclick="Products.openScanner()" title="Scan barcode">📷</button>
+          <button class="btn-ghost btn-sm" onclick="Products.openCount()" title="Count stock">📋 Count</button>
           <button class="btn-primary btn-sm" onclick="Products.openAddModal()">+ Add</button>
         </div>
       </div>
@@ -81,7 +82,7 @@ var Products = {
           <div class="list-name">${Utils.esc(p.name)}</div>
           <div class="list-meta"><span class="badge badge-gold">${Utils.esc(p.category||'—')}</span> · SKU: ${Utils.esc(p.sku||'—')}</div>
           ${DB.hasLocations() ? `<div style="font-size:10.5px;color:var(--t3);margin-top:3px">📍 ${Locations.breakdown(p)}</div>` : ''}
-          <div style="margin-top:5px"><div class="progress"><div class="progress-fill" style="width:${Math.min(100,Math.max(3,Utils.pct(p.qty,(p.lowLevel||5)*4)))}%;background:${p.qty===0?'var(--err)':p.qty<=(p.lowLevel||5)?'var(--warn)':'var(--ok)'}"></div></div></div>
+          <div style="margin-top:5px"><div class="progress"><div class="progress-fill" style="width:${Math.min(100,Math.max(3,Utils.pct(p.qty,(p.lowLevel||5)*4)))}%;background:${p.qty===0?'var(--er)':p.qty<=(p.lowLevel||5)?'var(--wa)':'var(--ok)'}"></div></div></div>
         </div>
         <div class="list-right">
           <div class="list-val">${Utils.cur(p.price,cur)}</div>
@@ -164,7 +165,7 @@ var Products = {
         <div class="fg"><label class="fl">Low Stock Alert</label>
           <input class="fi" id="pf-low" type="number" value="${p.lowLevel||5}" min="0"></div>
         <div class="fg"><label class="fl">Unit</label>
-          <select class="fi" id="pf-unit"><option>Box</option><option>Pcs</option><option>Bag</option><option>Roll</option><option>Litre</option><option>Kg</option><option>Set</option></select></div>
+          <select class="fi" id="pf-unit">${['Box','Pcs','Bag','Roll','Litre','Kg','Set'].concat(p.unit && !['Box','Pcs','Bag','Roll','Litre','Kg','Set'].includes(p.unit) ? [p.unit] : []).map(u=>`<option${p.unit===u?' selected':''}>${Utils.esc(u)}</option>`).join('')}</select></div>
       </div>
       <div class="fg"><label class="fl">Description</label>
         <textarea class="fi" id="pf-desc" rows="2" placeholder="Optional...">${Utils.esc(p.desc||'')}</textarea></div>
@@ -261,6 +262,107 @@ var Products = {
           </button>`;
         }).join('')}
       </div>`;
+  },
+
+  // ── STOCK COUNT ────────────────────────────────────────────────────────
+  // One list of every product with a box for the counted quantity. Only rows
+  // that are filled in and differ from the app are saved, each as a
+  // 'count' stock movement at the chosen location.
+  openCount() {
+    const locSel = DB.hasLocations()
+      ? `<div class="fg"><label class="fl">📍 Location being counted</label>${Locations.select('sc-loc', null, 'Products._countLocChanged()')}</div>` : '';
+    Modal.open({
+      title: '📋 Stock Count', sub: 'Type what you count. Leave a box empty to skip that product.',
+      body: `${locSel}
+        <div class="search-bar" style="margin:0 0 8px"><span>🔍</span>
+          <input id="sc-q" placeholder="Find a product… (e.g. 24x48)" oninput="Products._countFilter(this.value)" autocomplete="off"></div>
+        <div id="sc-rows"></div>`,
+      footer: `<button class="btn-ghost" onclick="Products._countCancel()">Cancel</button>
+               <button class="btn-primary" style="flex:1" id="sc-save" onclick="Products.saveCount()">✓ Save count</button>`,
+    });
+    this._countRows();
+  },
+
+  _countLoc() { return (Utils.get('sc-loc')||{}).value || DB.mainLocationId(); },
+
+  _countRows() {
+    const el = Utils.get('sc-rows'); if (!el) return;
+    const loc = this._countLoc();
+    const prods = DB.getProducts().filter(p => p.status !== 'inactive')
+      .sort((a,b) => String(a.name).localeCompare(String(b.name)));
+    el.innerHTML = prods.map(p => {
+      const now = DB.stockAt(p, loc);
+      return `<div class="sc-row" data-id="${p.id}" data-q="${Utils.esc(String(p.name||'').toLowerCase().replace(/\s*[x×]\s*/g,'x') + ' ' + String(p.sku||'').toLowerCase())}"
+        style="display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--bd)">
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${Utils.esc(p.name)}</div>
+          <div style="font-size:11px;color:var(--t3)">In app: <b>${Utils.num(now)}</b> ${Utils.esc(p.unit||'')}<span class="sc-diff"></span></div>
+        </div>
+        <input class="fi sc-in" type="number" min="0" inputmode="numeric" placeholder="Count" data-now="${now}"
+          style="width:86px;text-align:center" oninput="Products._countChanged(this)" onkeydown="Products._countKey(event,this)">
+      </div>`;
+    }).join('') || '<div class="empty"><div class="empty-title">No products</div></div>';
+    this._countChanged();
+  },
+
+  _countChanged(inp) {
+    if (inp) {
+      const d = inp.closest('.sc-row').querySelector('.sc-diff');
+      const v = inp.value.trim(), diff = v === '' ? 0 : (parseFloat(v)||0) - parseFloat(inp.dataset.now);
+      d.innerHTML = v === '' ? '' : diff === 0 ? ' · <span style="color:var(--ok)">matches ✓</span>'
+        : ` · <span style="color:${diff>0?'var(--ok)':'var(--er)'};font-weight:700">${diff>0?'+':''}${Utils.num(diff)}</span>`;
+    }
+    const n = this._countChanges().length, btn = Utils.get('sc-save');
+    if (btn) btn.textContent = n ? `✓ Save count (${n} change${n>1?'s':''})` : '✓ Save count';
+  },
+
+  _countChanges() {
+    return [...document.querySelectorAll('#sc-rows .sc-in')]
+      .filter(i => i.value.trim() !== '' && (parseFloat(i.value)||0) !== parseFloat(i.dataset.now))
+      .map(i => ({ id: i.closest('.sc-row').dataset.id, counted: Math.max(0, parseFloat(i.value)||0), now: parseFloat(i.dataset.now) }));
+  },
+
+  _countKey(e, inp) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const all = [...document.querySelectorAll('#sc-rows .sc-row')].filter(r => r.style.display !== 'none').map(r => r.querySelector('.sc-in'));
+    const next = all[all.indexOf(inp) + 1];
+    if (next) { next.focus(); next.select(); }
+  },
+
+  _countFilter(text) {
+    const words = String(text||'').toLowerCase().replace(/\s*[x×]\s*/g,'x').split(/[\s\-–,]+/).filter(Boolean);
+    document.querySelectorAll('#sc-rows .sc-row').forEach(r => {
+      r.style.display = words.every(w => r.dataset.q.includes(w)) ? '' : 'none';
+    });
+  },
+
+  _countLocChanged() {
+    // Counts typed so far belong to the old location, so start the list again
+    if (document.querySelectorAll('#sc-rows .sc-in').length && [...document.querySelectorAll('#sc-rows .sc-in')].some(i => i.value.trim() !== ''))
+      Toast.show('Location changed — the counts you typed were cleared', 'warn');
+    this._countRows();
+    const q = Utils.get('sc-q'); if (q) this._countFilter(q.value);
+  },
+
+  _countCancel() {
+    const n = this._countChanges().length;
+    if (n && !confirm('Discard ' + n + ' counted change' + (n>1?'s':'') + '?')) return;
+    Modal.close();
+  },
+
+  saveCount() {
+    const changes = this._countChanges();
+    if (!changes.length) { Toast.show('Nothing to save — no count differs from the app', 'warn'); return; }
+    const loc = this._countLoc();
+    changes.forEach(c => {
+      DB.changeStock(c.id, loc, c.counted - c.now, { type: 'count', refType: 'count', note: 'Stock count' });
+    });
+    Toast.show('Stock count saved ✓ — ' + changes.length + ' product' + (changes.length>1?'s':'') + ' updated' + (DB.hasLocations() ? ' in ' + DB.locationName(loc) : ''), 'ok');
+    Modal.close();
+    this.render();
+    if (typeof Stock !== 'undefined') Stock.render();
+    if (typeof Notifs !== 'undefined') Notifs.check();
   },
 
   pickExisting(id) {
@@ -455,13 +557,25 @@ var Products = {
       name, price, qty, sku:Utils.val('pf-sku'),
       category: Utils.get('pf-cat')?.value||'Other',
       cost: parseFloat(Utils.val('pf-cost')||0),
-      lowLevel: parseInt(Utils.val('pf-low')||5),
+      lowLevel: isNaN(parseInt(Utils.val('pf-low'))) ? 5 : parseInt(Utils.val('pf-low')),
       unit: Utils.get('pf-unit')?.value||'Pcs',
       desc: Utils.val('pf-desc'),
       photo: this._photoData || null,
       status: 'active',
     };
-    if (this.editId) { DB.updateProduct(this.editId, data); Toast.show('Product updated ✓','ok'); }
+    if (this.editId) {
+      // A quantity change is put through changeStock so it shows in the stock history
+      const cur = DB.getProducts().find(p => p.id === this.editId);
+      const delta = qty - (parseFloat(cur && cur.qty) || 0);
+      const rest = Object.assign({}, data); delete rest.qty;
+      if (cur && delta !== 0) {
+        DB.changeStock(this.editId, DB.mainLocationId(), delta,
+          { type: 'adjustment', refType: 'manual', note: 'Quantity changed in Edit Product' }, rest);
+      } else {
+        DB.updateProduct(this.editId, rest);
+      }
+      Toast.show('Product updated ✓','ok');
+    }
     else {
       // Put the opening quantity at the chosen location (Store or a warehouse)
       const loc = (Utils.get('pf-loc')||{}).value || '';

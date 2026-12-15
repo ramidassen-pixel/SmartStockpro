@@ -124,7 +124,7 @@ function confirmDel(msg, onConfirm) {
   Modal.open({
     title: 'Confirm Delete',
     sub: msg,
-    barColor: 'var(--err)',
+    barColor: 'var(--er)',
     body: '<p style="font-size:13px;color:var(--text2);line-height:1.6">' + (Utils.esc(msg)) + '</p>',
     footer: '<button class="btn-ghost btn-full" onclick="Modal.close()">Cancel</button>\n             <button class="btn-danger btn-full" id="confirm-del-btn">Delete</button>',
   });
