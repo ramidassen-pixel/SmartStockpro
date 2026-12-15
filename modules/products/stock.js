@@ -183,5 +183,6 @@ var Stock = {
     Toast.show(prods[idx].name + ': ' + oldQty + ' → ' + newQty + ' ✓', 'ok');
     Modal.close();
     Stock.render();
+    if (typeof Products !== 'undefined') Products.render(); // restock started from Add Product
   },
 };

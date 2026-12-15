@@ -136,7 +136,8 @@ var Products = {
         <div style="font-size:11px;color:var(--t3);margin-top:6px">Tap to add a photo (optional)</div>
       </div>
       <div class="fg"><label class="fl">Product Name *</label>
-        <input class="fi" id="pf-name" value="${Utils.esc(p.name||'')}" placeholder="e.g. Ceramic Floor Tile" oninput="Products.onNameChange()"></div>
+        <input class="fi" id="pf-name" value="${Utils.esc(p.name||'')}" placeholder="${p.id ? 'e.g. Ceramic Floor Tile' : 'Type a name — products you already have show below'}" oninput="Products.onNameChange()" autocomplete="off">
+        <div id="pf-sugg"></div></div>
       <div class="form-row">
         <div class="fg"><label class="fl">SKU / Barcode</label>
           <div style="display:flex;gap:6px">
@@ -216,6 +217,56 @@ var Products = {
       const cat  = (Utils.get('pf-cat')||{value:'Other'}).value;
       skuEl.value = Products._suggestSku(name, cat);
     }
+    if (!this.editId) this._showSuggestions(Utils.val('pf-name'));
+  },
+
+  // ── EXISTING-PRODUCT SUGGESTIONS (Add Product) ─────────────────────────
+  // While typing a name, list products that already exist with their stock,
+  // so picking one adds stock to it instead of creating a duplicate.
+  _matchProducts(text) {
+    const norm = s => String(s||'').toLowerCase().replace(/\s*[x×]\s*/g,'x');
+    const words = norm(text).split(/[\s\-–,]+/).filter(Boolean);
+    if (!words.length) return [];
+    return DB.getProducts()
+      .filter(p => p.status !== 'inactive')
+      .filter(p => { const hay = norm(p.name) + ' ' + norm(p.sku); return words.every(w => hay.includes(w)); })
+      .sort((a,b) => {
+        const an = norm(a.name).startsWith(words[0]) ? 0 : 1, bn = norm(b.name).startsWith(words[0]) ? 0 : 1;
+        return an - bn || String(a.name).localeCompare(String(b.name));
+      })
+      .slice(0, 8);
+  },
+
+  _showSuggestions(text) {
+    const box = Utils.get('pf-sugg');
+    if (!box) return;
+    const list = this._matchProducts(text);
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      <div style="margin-top:6px;border:1px solid var(--bd2);border-radius:var(--r14);background:var(--bg3);overflow:hidden">
+        <div style="font-size:11px;color:var(--t3);padding:7px 12px 4px">Already in your products — tap one to add stock</div>
+        ${list.map(p => {
+          const qty = parseFloat(p.qty)||0, low = qty <= (parseFloat(p.lowLevel)||0);
+          return `<button type="button" onclick="Products.pickExisting('${p.id}')"
+            style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 12px;border:0;border-top:1px solid var(--bd);background:none;color:inherit;cursor:pointer;font:inherit">
+            <span style="flex:1;min-width:0">
+              <span style="display:block;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${Utils.esc(p.name)}</span>
+              <span style="display:block;font-size:11px;color:var(--t3)">${Utils.esc(p.category||'')} · ${Utils.cur(p.price)}</span>
+            </span>
+            <span style="font-size:12px;font-weight:700;white-space:nowrap;color:${low ? 'var(--er)' : 'var(--ok)'}">${Utils.num(qty)} ${Utils.esc(p.unit||'')} in stock</span>
+          </button>`;
+        }).join('')}
+      </div>`;
+  },
+
+  pickExisting(id) {
+    const p = DB.getProducts().find(x => x.id === id);
+    if (!p) return;
+    Modal.close();
+    setTimeout(function(){
+      Stock.openAdjustProduct(p.id, p.name);
+      const q = Utils.get('adj-qty'); if (q) q.focus();
+    }, 220);
   },
 
   regenSku() {
