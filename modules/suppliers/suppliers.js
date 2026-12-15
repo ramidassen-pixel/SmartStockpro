@@ -22,7 +22,7 @@ var Suppliers = {
             <div class="list-info">
               <div class="list-name">${Utils.esc(s.name)}</div>
               <div class="list-meta">${s.contact||'—'} · ${s.phone||'—'}</div>
-              ${(s.balance||0)>0?`<div style="font-size:11px;color:var(--err)">Owe: ${Utils.cur(s.balance,cur)}</div>`:'<div style="font-size:11px;color:var(--ok)">Balance clear</div>'}
+              ${(s.balance||0)>0?`<div style="font-size:11px;color:var(--er)">Owe: ${Utils.cur(s.balance,cur)}</div>`:'<div style="font-size:11px;color:var(--ok)">Balance clear</div>'}
             </div>
             <div class="list-right">
               ${Utils.statusBadge(s.status||'Active')}
@@ -37,7 +37,7 @@ var Suppliers = {
   },
   openAddModal() {
     this.editId = null;
-    Modal.open({ title:'Add Supplier', body:this._form(), barColor:'var(--warn)',
+    Modal.open({ title:'Add Supplier', body:this._form(), barColor:'var(--wa)',
       footer:`<button class="btn-ghost" onclick="Modal.close()">Cancel</button>
               <button class="btn-primary" style="flex:1" onclick="Suppliers.save()">💾 Save</button>` });
   },
@@ -45,7 +45,7 @@ var Suppliers = {
     this.editId = id;
     const s = DB.getSuppliers().find(x=>x.id===id);
     if (!s) return;
-    Modal.open({ title:'Edit Supplier', sub:s.name, body:this._form(s), barColor:'var(--warn)',
+    Modal.open({ title:'Edit Supplier', sub:s.name, body:this._form(s), barColor:'var(--wa)',
       footer:`<button class="btn-ghost" onclick="Modal.close()">Cancel</button>
               <button class="btn-primary" style="flex:1" onclick="Suppliers.save()">💾 Update</button>` });
   },
