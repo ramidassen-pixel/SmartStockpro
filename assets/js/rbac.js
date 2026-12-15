@@ -43,6 +43,8 @@ var PERMISSIONS = {
 /* ═══════════════════════════════════════════════════════════
    ROLE DEFINITIONS
 ═══════════════════════════════════════════════════════════ */
+// The database checks these too (public.my_perm in
+// supabase/migrations/20261215090000_product_permissions.sql). Change both together.
 var ROLE_PRESETS = {
   primary_admin: {
     label: 'Primary Admin',
