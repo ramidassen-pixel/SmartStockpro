@@ -477,7 +477,7 @@ var Supply = {
         var avgCost  = newQty>0 ? (oldValue+newValue)/newQty : item.costPrice;
         DB.changeStock(item.id, grnLoc, item.receivedQty,
           { type:'grn', refType:'grn', refId:grn&&grn.id, note:'Received from '+(supp?supp.name:'supplier')+(Utils.val('grn-ref')?' · '+Utils.val('grn-ref'):''), date:Utils.val('grn-date')||Utils.today() },
-          { cost:parseFloat(avgCost.toFixed(4)) });
+          { cost:parseFloat(avgCost.toFixed(4)), _priceNote:'Average after delivery from '+(supp?supp.name:'supplier') });
       }
     });
 
