@@ -93,6 +93,7 @@ var Products = {
           ${canMoney ? `<div style="font-size:10px;color:var(--ok);margin-top:2px">${margin}% margin</div>` : ''}
           <div style="margin-top:3px">${Utils.statusBadge(st)}</div>
           <div class="list-actions">
+            ${canMoney && (p.priceLog||[]).length ? `<button class="btn-ghost btn-sm btn-icon" title="Price history" onclick="event.stopPropagation();Products.openPriceHistory('${p.id}')">🕘</button>` : ''}
             ${canEdit ? `<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Products.openEditModal('${p.id}')">✏️</button>` : ''}
             ${canDel ? `<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Products.del('${p.id}','${Utils.esc(p.name)}')">🗑</button>` : ''}
           </div>
@@ -202,6 +203,8 @@ var Products = {
         <div class="fg"><label class="fl">Selling Price *</label>
           <input class="fi" id="pf-price" type="number" step="0.01" value="${p.price||0}" min="0"></div>
       </div>
+      ${p.id && (p.priceLog||[]).length ? `<details style="margin:-4px 0 12px"><summary style="cursor:pointer;font-size:12px;color:var(--t2)">🕘 Price history (${p.priceLog.length} change${p.priceLog.length>1?'s':''})</summary>
+        <div style="margin-top:6px">${this._priceHistoryHtml(p)}</div></details>` : ''}
       ${DB.hasLocations() && !p.id ? `<div class="fg"><label class="fl">📍 Stock location *</label>
         ${Locations.select('pf-loc')}
         <div style="font-size:10.5px;color:var(--t3);margin-top:4px">The quantity above is put in this location</div></div>` : ''}
@@ -308,6 +311,41 @@ var Products = {
       </div>`;
   },
 
+  // ── PRICE HISTORY ──────────────────────────────────────────────────────
+  // Every change of selling price or cost price, newest first (kept in
+  // product.priceLog by DB.updateProduct). Cost lines only for view_financial.
+  _priceHistoryHtml(p) {
+    const cur = DB.getSettings().currency || '$', money = this._can('view_financial');
+    const rows = (p.priceLog || []).filter(e => money || e.field === 'price').slice().reverse();
+    if (!rows.length) return '<div style="font-size:12px;color:var(--t3)">No price changes recorded yet.</div>';
+    return rows.map(e => {
+      const up = e.to > e.from, pct = e.from ? Math.round((e.to - e.from) / e.from * 100) : null;
+      const d = new Date(e.at), when = isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+      return `<div style="display:flex;gap:10px;align-items:flex-start;padding:7px 2px;border-bottom:1px solid var(--bd)">
+        <div style="font-size:15px">${e.field === 'price' ? '🏷️' : '📦'}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:12.5px;font-weight:600">${e.field === 'price' ? 'Selling price' : 'Cost price'}:
+            ${Utils.cur(e.from, cur)} → <span style="color:${up ? 'var(--er)' : 'var(--ok)'}">${Utils.cur(e.to, cur)}</span>
+            ${pct !== null ? `<span style="font-size:11px;color:var(--t3)">(${up ? '+' : ''}${pct}%)</span>` : ''}</div>
+          <div style="font-size:11px;color:var(--t3)">${Utils.esc(when)}${e.by ? ' · ' + Utils.esc(e.by) : ''}${e.note ? ' · ' + Utils.esc(e.note) : ''}</div>
+        </div></div>`;
+    }).join('');
+  },
+
+  openPriceHistory(id) {
+    if (!this._need('view_financial')) return;
+    const p = DB.getProducts().find(x => x.id === id);
+    if (!p) return;
+    Modal.open({
+      title: '🕘 Price history', sub: Utils.esc(p.name),
+      body: `<div style="display:flex;gap:8px;margin-bottom:10px">
+          <div class="card" style="flex:1;padding:10px;margin:0"><div style="font-size:11px;color:var(--t3)">Selling price now</div><div style="font-weight:800">${Utils.cur(p.price)}</div></div>
+          <div class="card" style="flex:1;padding:10px;margin:0"><div style="font-size:11px;color:var(--t3)">Cost price now</div><div style="font-weight:800">${Utils.cur(p.cost)}</div></div>
+        </div>${this._priceHistoryHtml(p)}`,
+      footer: `<button class="btn-ghost" style="flex:1" onclick="Modal.close()">Close</button>`,
+    });
+  },
+
   // ── STOCK COUNT ────────────────────────────────────────────────────────
   // One list of every product with a box for the counted quantity. Only rows
   // that are filled in and differ from the app are saved, each as a
@@ -321,6 +359,7 @@ var Products = {
       body: `${locSel}
         <div class="search-bar" style="margin:0 0 8px"><span>🔍</span>
           <input id="sc-q" placeholder="Find a product… (e.g. 24x48)" oninput="Products._countFilter(this.value)" autocomplete="off"></div>
+        <div id="sc-sum"></div>
         <div id="sc-rows"></div>`,
       footer: `<button class="btn-ghost" onclick="Products._countCancel()">Cancel</button>
                <button class="btn-primary" style="flex:1" id="sc-save" onclick="Products.saveCount()">✓ Save count</button>`,
@@ -343,7 +382,7 @@ var Products = {
           <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${Utils.esc(p.name)}</div>
           <div style="font-size:11px;color:var(--t3)">In app: <b>${Utils.num(now)}</b> ${Utils.esc(p.unit||'')}<span class="sc-diff"></span></div>
         </div>
-        <input class="fi sc-in" type="number" min="0" inputmode="numeric" placeholder="Count" data-now="${now}"
+        <input class="fi sc-in" type="number" min="0" inputmode="numeric" placeholder="Count" data-now="${now}" data-cost="${parseFloat(p.cost)||0}"
           style="width:86px;text-align:center" oninput="Products._countChanged(this)" onkeydown="Products._countKey(event,this)">
       </div>`;
     }).join('') || '<div class="empty"><div class="empty-title">No products</div></div>';
@@ -354,9 +393,12 @@ var Products = {
     if (inp) {
       const d = inp.closest('.sc-row').querySelector('.sc-diff');
       const v = inp.value.trim(), diff = v === '' ? 0 : (parseFloat(v)||0) - parseFloat(inp.dataset.now);
+      const val = diff * (parseFloat(inp.dataset.cost) || 0), money = this._can('view_financial');
       d.innerHTML = v === '' ? '' : diff === 0 ? ' · <span style="color:var(--ok)">matches ✓</span>'
-        : ` · <span style="color:${diff>0?'var(--ok)':'var(--er)'};font-weight:700">${diff>0?'+':''}${Utils.num(diff)}</span>`;
+        : ` · <span style="color:${diff>0?'var(--ok)':'var(--er)'};font-weight:700">${diff>0?'+':''}${Utils.num(diff)}`
+          + (money && val ? ` (${diff>0?'+':'−'}${Utils.cur(Math.abs(val))})` : '') + `</span>`;
     }
+    this._countSummary();
     const n = this._countChanges().length, btn = Utils.get('sc-save');
     if (btn) btn.textContent = n ? `✓ Save count (${n} change${n>1?'s':''})` : '✓ Save count';
   },
@@ -364,7 +406,31 @@ var Products = {
   _countChanges() {
     return [...document.querySelectorAll('#sc-rows .sc-in')]
       .filter(i => i.value.trim() !== '' && (parseFloat(i.value)||0) !== parseFloat(i.dataset.now))
-      .map(i => ({ id: i.closest('.sc-row').dataset.id, counted: Math.max(0, parseFloat(i.value)||0), now: parseFloat(i.dataset.now) }));
+      .map(i => ({ id: i.closest('.sc-row').dataset.id, counted: Math.max(0, parseFloat(i.value)||0), now: parseFloat(i.dataset.now), cost: parseFloat(i.dataset.cost)||0 }));
+  },
+
+  // Money value of the differences found, at cost price
+  _countValue(changes) {
+    let short = 0, extra = 0, noCost = 0;
+    changes.forEach(c => {
+      const v = (c.counted - c.now) * c.cost;
+      if (!c.cost) noCost++;
+      if (v < 0) short += -v; else extra += v;
+    });
+    return { short, extra, net: extra - short, noCost };
+  },
+
+  _countSummary() {
+    const box = Utils.get('sc-sum'); if (!box) return;
+    const ch = this._countChanges();
+    if (!ch.length || !this._can('view_financial')) { box.innerHTML = ''; return; }
+    const v = this._countValue(ch);
+    const cell = (label, val, color) => `<div style="flex:1;text-align:center"><div style="font-size:10.5px;color:var(--t3)">${label}</div><div style="font-weight:800;color:${color}">${val}</div></div>`;
+    box.innerHTML = `<div class="card" style="padding:9px 6px;margin:0 0 8px;display:flex;gap:4px">
+        ${cell('Missing (at cost)', Utils.cur(v.short), v.short ? 'var(--er)' : 'var(--t2)')}
+        ${cell('Extra found', Utils.cur(v.extra), v.extra ? 'var(--ok)' : 'var(--t2)')}
+        ${cell('Net', (v.net < 0 ? '−' : v.net > 0 ? '+' : '') + Utils.cur(Math.abs(v.net)), v.net < 0 ? 'var(--er)' : v.net > 0 ? 'var(--ok)' : 'var(--t2)')}
+      </div>${v.noCost ? `<div style="font-size:11px;color:var(--wa);margin:-4px 0 8px">⚠ ${v.noCost} counted product${v.noCost>1?'s have':' has'} no cost price, so ${v.noCost>1?'they are':'it is'} not in these totals</div>` : ''}`;
   },
 
   _countKey(e, inp) {
@@ -401,10 +467,15 @@ var Products = {
     const changes = this._countChanges();
     if (!changes.length) { Toast.show('Nothing to save — no count differs from the app', 'warn'); return; }
     const loc = this._countLoc();
+    const countId = Utils.uid('CNT');
     changes.forEach(c => {
-      DB.changeStock(c.id, loc, c.counted - c.now, { type: 'count', refType: 'count', note: 'Stock count' });
+      const diff = c.counted - c.now;
+      DB.changeStock(c.id, loc, diff, { type: 'count', refType: 'count', refId: countId, note: 'Stock count',
+        unitCost: c.cost, value: Math.round(diff * c.cost * 100) / 100 });
     });
-    Toast.show('Stock count saved ✓ — ' + changes.length + ' product' + (changes.length>1?'s':'') + ' updated' + (DB.hasLocations() ? ' in ' + DB.locationName(loc) : ''), 'ok');
+    const v = this._countValue(changes), money = this._can('view_financial') && (v.short || v.extra);
+    Toast.show('Stock count saved ✓ — ' + changes.length + ' product' + (changes.length>1?'s':'') + ' updated' + (DB.hasLocations() ? ' in ' + DB.locationName(loc) : '')
+      + (money ? ' · net ' + (v.net < 0 ? '−' : '+') + Utils.cur(Math.abs(v.net)) + ' at cost' : ''), 'ok');
     Modal.close();
     this.render();
     if (typeof Stock !== 'undefined') Stock.render();
@@ -616,7 +687,7 @@ var Products = {
       // A quantity change is put through changeStock so it shows in the stock history
       const cur = DB.getProducts().find(p => p.id === this.editId);
       const delta = qty - (parseFloat(cur && cur.qty) || 0);
-      const rest = Object.assign({}, data); delete rest.qty;
+      const rest = Object.assign({}, data, { _priceNote: 'Changed in Edit Product' }); delete rest.qty;
       if (cur && delta !== 0) {
         DB.changeStock(this.editId, DB.mainLocationId(), delta,
           { type: 'adjustment', refType: 'manual', note: 'Quantity changed in Edit Product' }, rest);

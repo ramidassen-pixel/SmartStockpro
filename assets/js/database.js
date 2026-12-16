@@ -532,7 +532,28 @@ var DB = {
   },
   updateProduct: function(id, data) {
     var arr = this.get('products'), i = arr.findIndex(function(x){ return x.id===id; });
-    if (i > -1) { arr[i] = Object.assign({}, arr[i], data, { updatedAt: Utils.today() }); this.save(); this._push('biz_products', id, arr[i]); }
+    if (i > -1) {
+      data = Object.assign({}, data);
+      var why = data._priceNote; delete data._priceNote;
+      var log = this._priceLogFor(arr[i], data, why);
+      if (log) data.priceLog = log;
+      arr[i] = Object.assign({}, arr[i], data, { updatedAt: Utils.today() }); this.save(); this._push('biz_products', id, arr[i]);
+    }
+  },
+  // Price history: every change of selling price or cost price is kept on the
+  // product as priceLog [{at, by, field:'price'|'cost', from, to, note}], newest last.
+  // Returns the new log, or null when neither price changed.
+  _priceLogFor: function(p, data, why) {
+    var r = function(v){ return Math.round((parseFloat(v) || 0) * 10000) / 10000; };
+    var add = [], at = new Date().toISOString();
+    var by = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    ['price', 'cost'].forEach(function(f){
+      if (!Object.prototype.hasOwnProperty.call(data, f)) return;
+      var from = r(p[f]), to = r(data[f]);
+      if (from !== to) add.push({ at: at, by: by, field: f, from: from, to: to, note: why || '' });
+    });
+    if (!add.length) return null;
+    return (Array.isArray(p.priceLog) ? p.priceLog : []).concat(add).slice(-100);
   },
   deleteProduct: function(id) {
     this._data.products = this.get('products').filter(function(x){ return x.id!==id; }); this.save();
@@ -1051,7 +1072,7 @@ var DB = {
       soldShare += l.extra - toStock;
       if (onHand > 0 && toStock) {
         l.newCost = parseFloat(((onHand * l.oldCost + toStock) / onHand).toFixed(4));
-        self.updateProduct(p.id, { cost: l.newCost });
+        self.updateProduct(p.id, { cost: l.newCost, _priceNote: 'Landed cost · ' + (sh.ref || sh.id) });
       } else l.newCost = l.oldCost;
     });
     soldShare = Math.round(soldShare * 100) / 100;

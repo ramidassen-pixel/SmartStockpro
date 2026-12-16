@@ -84,6 +84,8 @@ var Stock = {
                   + '<div class="list-right">'
                   + '<div style="font-size:18px;font-weight:900;color:'+color+'">'+(isIn?'+':'')+Utils.num(mv.qty)+'</div>'
                   + '<div style="font-size:10px;color:var(--t3)">units</div>'
+                  + (mv.type==='count' && mv.value && (typeof Perms==='undefined' || Perms.can('view_financial'))
+                      ? '<div style="font-size:10.5px;font-weight:700;color:'+color+'">'+(mv.value>0?'+':'−')+Utils.cur(Math.abs(mv.value))+'</div>' : '')
                   + '</div></div>';
               }).join('')
             + '</div>'
@@ -216,7 +218,7 @@ var Stock = {
       mv = { type: 'grn', refType: grn ? 'grn' : 'manual', refId: grn ? grn.id : undefined, date: date,
              note: (supp ? 'Received from ' + supp.name : 'Stock received') + (note ? ' · ' + note : ''),
              unitCost: cost, supplierId: supp ? supp.id : undefined, supplierName: supp ? supp.name : undefined };
-      extra = { cost: parseFloat(Stock._avgCost(p, qty, cost).toFixed(4)) };
+      extra = { cost: parseFloat(Stock._avgCost(p, qty, cost).toFixed(4)), _priceNote: 'Average after restock' + (supp ? ' from ' + supp.name : '') };
       if (supp && !p.defaultSupplierId) extra.defaultSupplierId = supp.id;
     }
 
