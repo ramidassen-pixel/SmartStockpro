@@ -23,7 +23,8 @@ var Dashboard = {
     var canSeeMoney = (role==='owner'||role==='admin'||role==='primary_admin'||role==='primary admin'||role==='manager'||role==='store_manager'||role==='accountant');
     var mask = '— — —';
     function showMoney(val) { return canSeeMoney ? Utils.cur(val, cur) : mask; }
-    // Privacy lock — applies ONLY to: Today's Net Profit, Today Sales, Today Expenses, COGS, Allocated
+    // Privacy lock — hides every profit figure on the Dashboard: the Today's profit card, the
+    // "Today and this month" table and margins, the 7-day sales card and Top products today.
     var locked = typeof Privacy !== 'undefined' && Privacy.masked();
     function privMoney(val) { return locked ? cur + '••••' : showMoney(val); }
     var eyeBtn = (typeof Privacy !== 'undefined')
@@ -220,7 +221,7 @@ var Dashboard = {
       ? 'Switched off, not counted'
       : (dow===0
           ? 'Sunday — not charged today'
-          : 'Mon–Sat · '+Utils.cur(rawAllocDay,cur)+'/day ×'+workDays+' days');
+          : 'Mon–Sat · '+privMoney(rawAllocDay)+'/day ×'+workDays+' days');
 
     var cogsSubLabel = !cogsEnabled ? 'Switched off, not counted' : '';
 
@@ -242,44 +243,44 @@ var Dashboard = {
       + '</div>'
 
       // Gross Sales row
-      + dRow('Gross Sales', showMoney(todayRev), showMoney(monthRev), 'var(--g)', 'var(--g)')
+      + dRow('Gross Sales', privMoney(todayRev), privMoney(monthRev), 'var(--g)', 'var(--g)')
 
       // COGS row — dims when OFF
       + dRow(
           'Cost of Goods (COGS)',
-          cogsEnabled ? showMoney(todayCOGS) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
-          cogsEnabled ? showMoney(monthCOGS) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
+          cogsEnabled ? privMoney(todayCOGS) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
+          cogsEnabled ? privMoney(monthCOGS) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
           'var(--wa)', 'var(--wa)',
           cogsSubLabel
         )
 
       // Gross Profit bold row
-      + dBigRow('Gross profit', showMoney(todayGross), showMoney(monthGross), tGrossC, mGrossC)
+      + dBigRow('Gross profit', privMoney(todayGross), privMoney(monthGross), tGrossC, mGrossC)
 
       // Manual Expenses
-      + dRow('Manual Expenses', showMoney(todayManExp), showMoney(monthManExp), 'var(--er)', 'var(--er)')
+      + dRow('Manual Expenses', privMoney(todayManExp), privMoney(monthManExp), 'var(--er)', 'var(--er)')
 
       // Allocated Expenses — dims when OFF
       + dRow(
           'Allocated Expenses',
-          allocEnabled ? showMoney(todayAlloc) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
-          allocEnabled ? showMoney(monthAlloc) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
+          allocEnabled ? privMoney(todayAlloc) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
+          allocEnabled ? privMoney(monthAlloc) : '<span style="color:var(--t3);font-style:italic">OFF</span>',
           'var(--wa)', 'var(--wa)',
           allocSubLabel
         )
 
       // NET PROFIT bold row
-      + dBigRow('Net profit', showMoney(todayNet), showMoney(monthNet), tNetC, mNetC)
+      + dBigRow('Net profit', privMoney(todayNet), privMoney(monthNet), tNetC, mNetC)
 
       // Margin row
       + '<div style="display:flex;justify-content:flex-end;gap:18px;margin-top:8px;padding-top:6px;border-top:1px solid var(--bd)">'
       + '<div style="text-align:right">'
       + '<div style="font-size:11px;color:var(--t2);margin-bottom:2px">Margin today</div>'
-      + '<div style="font-size:12px;font-weight:800;color:'+tNetC+'">'+todayNetMargin+'%</div>'
+      + '<div style="font-size:12px;font-weight:800;color:'+tNetC+'">'+(locked?'••':todayNetMargin)+'%</div>'
       + '</div>'
       + '<div style="text-align:right">'
       + '<div style="font-size:11px;color:var(--t2);margin-bottom:2px">Margin this month</div>'
-      + '<div style="font-size:12px;font-weight:800;color:'+mNetC+'">'+monthNetMargin+'%</div>'
+      + '<div style="font-size:12px;font-weight:800;color:'+mNetC+'">'+(locked?'••':monthNetMargin)+'%</div>'
       + '</div>'
       + '</div>'
 
@@ -375,7 +376,7 @@ var Dashboard = {
                 + rk
                 + '<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+Utils.esc(p.name)+'</div>'
                 + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+p.qty+' units sold</div></div>'
-                + '<div style="text-align:right;flex-shrink:0"><div style="font-size:13px;font-weight:700;color:var(--g)">'+showMoney(p.rev)+'</div></div>'
+                + '<div style="text-align:right;flex-shrink:0"><div style="font-size:13px;font-weight:700;color:var(--g)">'+privMoney(p.rev)+'</div></div>'
                 + '</div>';
             }).join('')+'</div>'
         : '<div class="empty" style="padding:20px"><div class="empty-icon" style="color:var(--t3);display:flex;justify-content:center">'+Icons.svg('package',30)+'</div><div class="empty-title" style="font-size:13px">No sales today yet</div></div>')
@@ -434,7 +435,7 @@ var Dashboard = {
     // ════════════════════════════════════════════════════════════════════
     // AREA 11 — 7-DAY SALES TREND CHART
     // ════════════════════════════════════════════════════════════════════
-    var trendHtml = Charts.salesTrend(sales, cur, canSeeMoney);
+    var trendHtml = Charts.salesTrend(sales, cur, canSeeMoney && !locked);
 
     // Smooth loading: first sync on a new device → placeholders instead of $0.00
     if (!sales.length && DB._syncing) {

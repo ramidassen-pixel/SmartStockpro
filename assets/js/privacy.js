@@ -1,6 +1,7 @@
 /* === privacy.js ===
-   Privacy lock for the dashboard's "today" figures (Today's Net Profit, Today Sales, Today Expenses,
-   COGS, Allocated) and the Sales page totals (Total Revenue, Collected, Outstanding).
+   Privacy lock for the dashboard's profit figures (the Today's profit card, the "Today and this month"
+   table and margins, the 7-day sales card, Top products today) and the Sales page totals
+   (Total Revenue, Collected, Outstanding).
    Every other amount is always visible. One unlock shows both pages.
    - Hidden ($••••) whenever the app opens; the eye button on the Net Profit card toggles them.
    - Showing them needs a privacy PIN (made once per device), the device's fingerprint / face, or the account password.
@@ -19,7 +20,7 @@ var Privacy = {
 
   init: function() {
     var self = this;
-    // The lock covers only the dashboard's five "today" figures (see Dashboard.render → privMoney).
+    // What the lock covers is decided in Dashboard.render (privMoney) and the Sales page.
     // Hide again after inactivity or when the app is left
     ['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach(function(ev) {
       document.addEventListener(ev, function() { self._lastActive = Date.now(); }, { passive: true });
