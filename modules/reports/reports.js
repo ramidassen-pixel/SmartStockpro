@@ -4,6 +4,16 @@ var Reports = {
   dailyDate: '',
   view: 'financial', // 'financial' or 'daily'
 
+  // Cost of goods sold for a list of sales: cost × qty of every item.
+  // Same rule as the Dashboard, including the "cost of goods" on/off setting,
+  // so every page reports the same profit.
+  _cogs: function(sales) {
+    if (DB.getSettings().cogsEnabled === false) return 0;
+    return (sales||[]).reduce(function(a,s){
+      return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0);
+    }, 0);
+  },
+
   // ══════════════════════════════════════════════════════════════
   // MAIN RENDER — switches between Financial and Daily Report
   // ══════════════════════════════════════════════════════════════
@@ -66,7 +76,7 @@ var Reports = {
 
     // ── Revenue & Profit ──
     var rev     = filtered.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var cogs    = filtered.reduce(function(a,s){ return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost||0)*parseInt(i.qty||1)); },0); }, 0);
+    var cogs    = Reports._cogs(filtered);
     var gross   = rev - cogs;
     var manExp  = expFiltered.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
     var allocs  = DB.getAllocatedDaily();
@@ -75,7 +85,8 @@ var Reports = {
     var pDays   = Math.max(1, Math.round((new Date(toStr) - new Date(fromStr)) / 86400000) + 1);
     var allocTot= allocDay * pDays;
     var totalExp= manExp + allocTot;
-    var net     = rev - totalExp;
+    // Net profit = Gross profit (sales − cost of goods) − expenses
+    var net     = gross - totalExp;
     var margin  = rev > 0 ? (net/rev*100).toFixed(1) : '0.0';
 
     // ── Payment method breakdown ──
@@ -293,7 +304,8 @@ var Reports = {
     var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
     var rev      = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
     var manExp   = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var net      = rev - manExp - allocDay;
+    var cogs     = Reports._cogs(sales);
+    var net      = rev - cogs - manExp - allocDay;
     var hasData  = sales.length > 0 || expenses.length > 0;
 
     // Payment method totals
@@ -355,6 +367,10 @@ var Reports = {
     // ── Section: Profit Summary ──
     var summaryRows = '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
       + '<span style="color:var(--t2)">Gross Sales</span><span style="color:var(--ok);font-weight:700">'+Utils.cur(rev,cur)+'</span></div>'
+      + (cogs>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
+        + '<span style="color:var(--t2)">Cost of Goods Sold</span><span style="color:var(--er);font-weight:700">-'+Utils.cur(cogs,cur)+'</span></div>'
+        + '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
+        + '<span style="color:var(--t1);font-weight:700">Gross Profit</span><span style="color:var(--t1);font-weight:700">'+Utils.cur(rev-cogs,cur)+'</span></div>':'')
       + (manExp>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
         + '<span style="color:var(--t2)">Manual Expenses</span><span style="color:var(--er);font-weight:700">-'+Utils.cur(manExp,cur)+'</span></div>':'')
       + (allocDay>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
@@ -500,7 +516,8 @@ var Reports = {
     var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
     var rev      = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
     var manExp   = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var net      = rev - manExp - allocDay;
+    var cogs     = Reports._cogs(sales);
+    var net      = rev - cogs - manExp - allocDay;
     var products = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
     var lowStock = products.filter(function(p){ return p.qty<=(p.lowLevel||5); });
 
@@ -612,6 +629,8 @@ var Reports = {
       + '<h2>1. Daily Profit Summary</h2>'
       + '<div class="summary-box">'
       + '<div class="sum-row"><span>Gross Sales Today</span><span class="bold">'+Utils.cur(rev,cur)+'</span></div>'
+      + (cogs>0?'<div class="sum-row"><span>Less: Cost of Goods Sold</span><span class="bold" style="color:#dc2626">-'+Utils.cur(cogs,cur)+'</span></div>'
+        + '<div class="sum-row"><span class="bold">Gross Profit</span><span class="bold">'+Utils.cur(rev-cogs,cur)+'</span></div>':'')
       + (manExp>0?'<div class="sum-row"><span>Less: Manual Expenses</span><span class="bold" style="color:#dc2626">-'+Utils.cur(manExp,cur)+'</span></div>':'')
       + (allocDay>0?'<div class="sum-row"><span>Less: Allocated Expenses</span><span class="bold" style="color:#d97706">-'+Utils.cur(allocDay,cur)+'</span></div>':'')
       + '<div class="sum-row total"><span>NET PROFIT TODAY</span><span style="color:'+(net>=0?'#065f46':'#dc2626')+'">'+Utils.cur(net,cur)+'</span></div>'
