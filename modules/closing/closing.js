@@ -314,14 +314,17 @@ var ClosingReport = {
     html += '<div class="sec"><div class="sec-title">Day summary (for information)</div><div class="card card-body">'
       + R._row('Total sales', R._usd(f.totalSales), 'var(--g)')
       + R._row('Expenses' + (f.allocDay > 0 ? ' + daily share of fixed costs' : ''), R._usd(f.expensesTotal + (f.allocDay || 0)), 'var(--er)')
-      + R._row('Profit of the day (before cost of goods)', R._usd(f.profit), f.profit >= 0 ? 'var(--ok)' : 'var(--er)', true)
+      + (R._can('view_cost_profit') ? R._row('Profit of the day (before cost of goods)', R._usd(f.profit), f.profit >= 0 ? 'var(--ok)' : 'var(--er)', true) : '')
       + R._row('All customer debt still owed', R._usd(f.debtAll), f.debtAll > 0 ? 'var(--er)' : 'var(--ok)')
-      + '<div style="font-size:11px;color:var(--t3);margin-top:8px">Profit is not used in the cash check: rent and other shared costs do not leave the box.</div>'
+      + (R._can('view_cost_profit') ? '<div style="font-size:11px;color:var(--t3);margin-top:8px">Profit is not used in the cash check: rent and other shared costs do not leave the box.</div>' : '')
       + '</div></div>';
 
     html += R._historyHtml(date) + '<div style="height:40px"></div>';
     pg.innerHTML = html;
   },
+
+  // Follows the owner's Access screen (profit needs See Cost Prices & Profit)
+  _can: function(k) { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can(k); },
 
   // How an invoice was paid, in the words of the cashier report
   _methodLabel: function(r) {
@@ -513,7 +516,7 @@ var ClosingReport = {
     DB.getSales().forEach(function(s){ if (s.afterClosing && s.date === date) out.push('invoice ' + (s.invoiceNo || s.id) + ' ' + ClosingReport._usd(s.total)); });
     (DB.getPayments ? DB.getPayments() : []).forEach(function(p){ if (p.afterClosing && d10(p.paidAt || p.date) === date) out.push('payment ' + ClosingReport._usd(p.amount)); });
     DB.getExpenses().forEach(function(e){ if (e.afterClosing && e.date === date) out.push('expense ' + ClosingReport._usd(e.amount)); });
-    DB.getPayroll().forEach(function(p){ if (p.afterClosing && d10(p.date || p.paidAt) === date) out.push('salary ' + ClosingReport._usd(p.netPay || p.amount)); });
+    DB.getPayroll().forEach(function(p){ if (p.afterClosing && d10(p.date || p.paidAt) === date) out.push('salary' + (ClosingReport._can('view_salaries') ? ' ' + ClosingReport._usd(p.netPay || p.amount) : '')); });
     DB.getCashEntries().forEach(function(e){ if (e.afterClosing && e.date === date) out.push((e.type || 'cash') + ' entry ' + ClosingReport._usd(e.amount)); });
     return out;
   },

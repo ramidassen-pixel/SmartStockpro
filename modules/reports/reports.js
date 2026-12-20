@@ -17,6 +17,9 @@ var Reports = {
   // ══════════════════════════════════════════════════════════════
   // MAIN RENDER — switches between Financial and Daily Report
   // ══════════════════════════════════════════════════════════════
+  // Profit, cost of goods and margins need "See Cost Prices & Profit"
+  _seeProfit: function() { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can('view_cost_profit'); },
+
   render: function() {
     var pg = Utils.get('pg-reports');
     if (!pg) return;
@@ -46,7 +49,9 @@ var Reports = {
     var weekStr  = weekDate.toISOString().slice(0, 10);
     var user     = Auth.currentUser || {};
     var role     = (user.role || 'owner').toLowerCase();
-    var canSeeMoney = (role==='owner'||role==='admin'||role==='primary_admin'||role==='primary admin'||role==='manager'||role==='store_manager'||role==='accountant');
+    // Money figures follow the owner's Access screen (this page needs View Reports or View Financial Data)
+    var canSeeMoney = typeof Perms === 'undefined' || !Auth.currentUser || Perms.can('view_financial') || Perms.can('view_reports');
+    var canSeeProfit = canSeeMoney && Reports._seeProfit();
     var mask = '— — —';
 
     // Date range for current period
@@ -158,7 +163,7 @@ var Reports = {
         + '</div>';
     }
 
-    var plHtml = '<div class="sec">'
+    var plHtml = !canSeeProfit ? '' : '<div class="sec">'
       + '<div class="sec-title">📊 Profit &amp; Loss</div>'
       + '<div class="card card-body">'
       + plRow('Gross Revenue', Utils.cur(rev,cur), 'var(--ok)')
@@ -174,8 +179,8 @@ var Reports = {
     var kpis = '<div class="sec"><div class="kpi-grid">'
       + '<div class="kpi" style="--kc:var(--g);--kibg:var(--gb)"><div class="kpi-icon">💰</div><div class="kpi-label">Revenue</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(rev,cur):mask)+'</div><div class="kpi-sub">'+filtered.length+' sales</div></div>'
       + '<div class="kpi" style="--kc:var(--er);--kibg:var(--erb)"><div class="kpi-icon">💸</div><div class="kpi-label">Expenses</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(totalExp,cur):mask)+'</div></div>'
-      + '<div class="kpi" style="--kc:'+(net>=0?'var(--ok)':'var(--er)')+';--kibg:'+(net>=0?'var(--okb)':'var(--erb)')+'"><div class="kpi-icon">'+(net>=0?'📈':'📉')+'</div><div class="kpi-label">Net Profit</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(net,cur):mask)+'</div></div>'
-      + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)"><div class="kpi-icon">📊</div><div class="kpi-label">Margin</div><div class="kpi-value">'+(canSeeMoney?margin+'%':mask)+'</div></div>'
+      + '<div class="kpi" style="--kc:'+(net>=0?'var(--ok)':'var(--er)')+';--kibg:'+(net>=0?'var(--okb)':'var(--erb)')+'"><div class="kpi-icon">'+(net>=0?'📈':'📉')+'</div><div class="kpi-label">Net Profit</div><div class="kpi-value">'+(canSeeProfit?Utils.cur(net,cur):mask)+'</div></div>'
+      + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)"><div class="kpi-icon">📊</div><div class="kpi-label">Margin</div><div class="kpi-value">'+(canSeeProfit?margin+'%':mask)+'</div></div>'
       + '</div></div>';
 
     // ── Revenue chart ──
@@ -365,6 +370,9 @@ var Reports = {
     }
 
     // ── Section: Profit Summary ──
+    // Without "See Cost Prices & Profit": sales and expenses only, no cost of goods or profit
+    var seeProfit = Reports._seeProfit();
+    if (!seeProfit) cogs = 0;
     var summaryRows = '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
       + '<span style="color:var(--t2)">Gross Sales</span><span style="color:var(--ok);font-weight:700">'+Utils.cur(rev,cur)+'</span></div>'
       + (cogs>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
@@ -375,8 +383,8 @@ var Reports = {
         + '<span style="color:var(--t2)">Manual Expenses</span><span style="color:var(--er);font-weight:700">-'+Utils.cur(manExp,cur)+'</span></div>':'')
       + (allocDay>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
         + '<span style="color:var(--wa)">Allocated Expenses</span><span style="color:var(--wa);font-weight:700">-'+Utils.cur(allocDay,cur)+'/day</span></div>':'')
-      + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:900;border-top:2px solid var(--bd2);margin-top:4px">'
-      + '<span style="color:var(--t1)">NET PROFIT</span><span style="color:'+(net>=0?'var(--g)':'var(--er)')+'">'+Utils.cur(net,cur)+'</span></div>';
+      + (!seeProfit ? '' : '<div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:900;border-top:2px solid var(--bd2);margin-top:4px">'
+      + '<span style="color:var(--t1)">NET PROFIT</span><span style="color:'+(net>=0?'var(--g)':'var(--er)')+'">'+Utils.cur(net,cur)+'</span></div>');
 
     var summaryStats = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">'
       + '<div style="background:var(--bg3);border-radius:var(--r8);padding:10px;text-align:center">'
@@ -393,7 +401,7 @@ var Reports = {
         +'<span style="color:var(--wa)">Credit (not yet paid)</span><span style="color:var(--wa);font-weight:600">'+Utils.cur(creditAmt,cur)+'</span></div>':'')
       + '</div>';
 
-    var profSec = '<div class="sec"><div class="sec-title">💰 Daily Profit Summary</div>'
+    var profSec = '<div class="sec"><div class="sec-title">💰 Daily '+(seeProfit?'Profit ':'')+'Summary</div>'
       + '<div class="card card-body">'+summaryRows+summaryStats+'</div></div>';
 
     // ── Section: Sales list ──
@@ -625,15 +633,15 @@ var Reports = {
       + '<div class="meta">'+now.toLocaleDateString()+'</div>'
       + '</div>'
       + '</div>'
-      // Section 1 — Profit Summary
-      + '<h2>1. Daily Profit Summary</h2>'
+      // Section 1 — Profit Summary (sales only without "See Cost Prices & Profit")
+      + '<h2>1. Daily '+(Reports._seeProfit()?'Profit ':'')+'Summary</h2>'
       + '<div class="summary-box">'
       + '<div class="sum-row"><span>Gross Sales Today</span><span class="bold">'+Utils.cur(rev,cur)+'</span></div>'
-      + (cogs>0?'<div class="sum-row"><span>Less: Cost of Goods Sold</span><span class="bold" style="color:#dc2626">-'+Utils.cur(cogs,cur)+'</span></div>'
+      + (cogs>0&&Reports._seeProfit()?'<div class="sum-row"><span>Less: Cost of Goods Sold</span><span class="bold" style="color:#dc2626">-'+Utils.cur(cogs,cur)+'</span></div>'
         + '<div class="sum-row"><span class="bold">Gross Profit</span><span class="bold">'+Utils.cur(rev-cogs,cur)+'</span></div>':'')
       + (manExp>0?'<div class="sum-row"><span>Less: Manual Expenses</span><span class="bold" style="color:#dc2626">-'+Utils.cur(manExp,cur)+'</span></div>':'')
       + (allocDay>0?'<div class="sum-row"><span>Less: Allocated Expenses</span><span class="bold" style="color:#d97706">-'+Utils.cur(allocDay,cur)+'</span></div>':'')
-      + '<div class="sum-row total"><span>NET PROFIT TODAY</span><span style="color:'+(net>=0?'#065f46':'#dc2626')+'">'+Utils.cur(net,cur)+'</span></div>'
+      + (Reports._seeProfit()?'<div class="sum-row total"><span>NET PROFIT TODAY</span><span style="color:'+(net>=0?'#065f46':'#dc2626')+'">'+Utils.cur(net,cur)+'</span></div>':'')
       + '</div>'
       + '<table><thead><tr><th>Metric</th><th class="right">Value</th></tr></thead><tbody>'
       + '<tr><td>Total transactions</td><td class="right">'+sales.length+'</td></tr>'

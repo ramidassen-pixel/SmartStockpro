@@ -76,7 +76,7 @@ var Products = {
       el.innerHTML = '<div class="empty"><div class="empty-icon">📦</div><div class="empty-title">No products found</div><div class="empty-sub">Try a different filter or add a product</div></div>';
       return;
     }
-    const canEdit = this._can('edit_products'), canDel = this._can('delete_products'), canMoney = this._can('view_financial');
+    const canEdit = this._can('edit_products'), canDel = this._can('delete_products'), canMoney = this._can('view_cost_profit');
     el.innerHTML = `<div class="card">${all.map(p=>{
       const st = p.qty===0?'Out of Stock':p.qty<=(p.lowLevel||5)?'Low Stock':'In Stock';
       const margin = p.price>0 ? Math.round(((p.price-p.cost)/p.price)*100) : 0;
@@ -175,7 +175,7 @@ var Products = {
   _renderValue(list, cur) {
     const box = Utils.get('prod-value');
     if (!box) return;
-    if (!this._can('view_financial')) { box.innerHTML = ''; return; }
+    if (!this._can('view_cost_profit')) { box.innerHTML = ''; return; }
     const n = v => parseFloat(v) || 0;
     let atCost = 0, atPrice = 0, units = 0, noCost = 0;
     list.forEach(p => {
@@ -268,8 +268,10 @@ var Products = {
         <div class="fg"><label class="fl">${DB.hasLocations() && p.id ? 'Total quantity *' : 'Quantity *'}</label>
           <input class="fi" id="pf-qty" type="number" value="${p.qty||0}" min="0">
           ${DB.hasLocations() && p.id ? `<div style="font-size:10.5px;color:var(--t3);margin-top:4px">${Locations.breakdown(p)} · a change here goes to ${Utils.esc(DB.getLocations()[0].name)}</div>` : ''}</div>
-        <div class="fg"><label class="fl">Cost Price</label>
-          <input class="fi" id="pf-cost" type="number" step="0.01" value="${p.cost||0}" min="0"></div>
+        ${this._can('view_cost_profit') ? `<div class="fg"><label class="fl">Cost Price</label>
+          <input class="fi" id="pf-cost" type="number" step="0.01" value="${p.cost||0}" min="0"></div>`
+        : !p.id ? `<div class="fg"><label class="fl">Cost Price</label>
+          <input class="fi" id="pf-cost" type="number" step="0.01" placeholder="Hidden after saving" min="0"></div>` : ''}
         <div class="fg"><label class="fl">Selling Price *</label>
           <input class="fi" id="pf-price" type="number" step="0.01" value="${p.price||0}" min="0"></div>
       </div>
@@ -383,9 +385,9 @@ var Products = {
 
   // ── PRICE HISTORY ──────────────────────────────────────────────────────
   // Every change of selling price or cost price, newest first (kept in
-  // product.priceLog by DB.updateProduct). Cost lines only for view_financial.
+  // product.priceLog by DB.updateProduct). Cost lines only for view_cost_profit.
   _priceHistoryHtml(p) {
-    const cur = DB.getSettings().currency || '$', money = this._can('view_financial');
+    const cur = DB.getSettings().currency || '$', money = this._can('view_cost_profit');
     const rows = (p.priceLog || []).filter(e => money || e.field === 'price').slice().reverse();
     if (!rows.length) return '<div style="font-size:12px;color:var(--t3)">No price changes recorded yet.</div>';
     return rows.map(e => {
@@ -403,7 +405,7 @@ var Products = {
   },
 
   openPriceHistory(id) {
-    if (!this._need('view_financial')) return;
+    if (!this._need('view_cost_profit')) return;
     const p = DB.getProducts().find(x => x.id === id);
     if (!p) return;
     Modal.open({
@@ -463,7 +465,7 @@ var Products = {
     if (inp) {
       const d = inp.closest('.sc-row').querySelector('.sc-diff');
       const v = inp.value.trim(), diff = v === '' ? 0 : (parseFloat(v)||0) - parseFloat(inp.dataset.now);
-      const val = diff * (parseFloat(inp.dataset.cost) || 0), money = this._can('view_financial');
+      const val = diff * (parseFloat(inp.dataset.cost) || 0), money = this._can('view_cost_profit');
       d.innerHTML = v === '' ? '' : diff === 0 ? ' · <span style="color:var(--ok)">matches ✓</span>'
         : ` · <span style="color:${diff>0?'var(--ok)':'var(--er)'};font-weight:700">${diff>0?'+':''}${Utils.num(diff)}`
           + (money && val ? ` (${diff>0?'+':'−'}${Utils.cur(Math.abs(val))})` : '') + `</span>`;
@@ -493,7 +495,7 @@ var Products = {
   _countSummary() {
     const box = Utils.get('sc-sum'); if (!box) return;
     const ch = this._countChanges();
-    if (!ch.length || !this._can('view_financial')) { box.innerHTML = ''; return; }
+    if (!ch.length || !this._can('view_cost_profit')) { box.innerHTML = ''; return; }
     const v = this._countValue(ch);
     const cell = (label, val, color) => `<div style="flex:1;text-align:center"><div style="font-size:10.5px;color:var(--t3)">${label}</div><div style="font-weight:800;color:${color}">${val}</div></div>`;
     box.innerHTML = `<div class="card" style="padding:9px 6px;margin:0 0 8px;display:flex;gap:4px">
@@ -543,7 +545,7 @@ var Products = {
       DB.changeStock(c.id, loc, diff, { type: 'count', refType: 'count', refId: countId, note: 'Stock count',
         unitCost: c.cost, value: Math.round(diff * c.cost * 100) / 100 });
     });
-    const v = this._countValue(changes), money = this._can('view_financial') && (v.short || v.extra);
+    const v = this._countValue(changes), money = this._can('view_cost_profit') && (v.short || v.extra);
     Toast.show('Stock count saved ✓ — ' + changes.length + ' product' + (changes.length>1?'s':'') + ' updated' + (DB.hasLocations() ? ' in ' + DB.locationName(loc) : '')
       + (money ? ' · net ' + (v.net < 0 ? '−' : '+') + Utils.cur(Math.abs(v.net)) + ' at cost' : ''), 'ok');
     Modal.close();
@@ -746,7 +748,9 @@ var Products = {
     const data = {
       name, price, qty, sku:Utils.val('pf-sku'),
       category: Utils.get('pf-cat')?.value||'Other',
-      cost: parseFloat(Utils.val('pf-cost')||0),
+      // Someone who can't see cost prices gets no cost box when editing: keep the saved cost
+      cost: Utils.get('pf-cost') ? parseFloat(Utils.val('pf-cost')||0)
+          : parseFloat((DB.getProducts().find(p => p.id === this.editId) || {}).cost) || 0,
       lowLevel: isNaN(parseInt(Utils.val('pf-low'))) ? 5 : parseInt(Utils.val('pf-low')),
       unit: Utils.get('pf-unit')?.value||'Pcs',
       desc: Utils.val('pf-desc'),

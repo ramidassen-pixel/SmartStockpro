@@ -68,7 +68,7 @@ var Locations = {
         + '<div class="kpi-icon">'+(i===0?'🏪':'🏭')+'</div>'
         + '<div class="kpi-label">'+Utils.esc(l.name)+'</div>'
         + '<div class="kpi-value">'+Utils.num(tot[l.id].units)+'</div>'
-        + '<div class="kpi-sub">'+tot[l.id].items+' products · '+Utils.cur(tot[l.id].value, cur)+' at cost</div></div>';
+        + '<div class="kpi-sub">'+tot[l.id].items+' products'+((typeof Perms === 'undefined' || Perms.can('view_cost_profit')) ? ' · '+Utils.cur(tot[l.id].value, cur)+' at cost' : '')+'</div></div>';
     }).join('') + '</div></div>';
 
     // Defaults

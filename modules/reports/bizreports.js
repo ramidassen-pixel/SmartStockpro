@@ -13,10 +13,11 @@ var BizReports = {
   _csv: null,        // [header, ...rows] of the tab on screen
 
   _cur: function() { return DB.getSettings().currency || '$'; },
-  _canSeeMoney: function() {
-    var role = ((Auth.currentUser || {}).role || 'owner').toLowerCase();
-    return ['owner','admin','primary_admin','primary admin','manager','store_manager','accountant'].indexOf(role) > -1;
-  },
+  // Money tabs (cash flow, payables) need View Financial Data; the profit tab and stock
+  // values at cost need See Cost Prices & Profit. Both follow the owner's Access screen.
+  _can: function(k) { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can(k); },
+  _canSeeMoney: function() { return BizReports._can('view_financial'); },
+  _canSeeCost: function() { return BizReports._can('view_cost_profit'); },
   _range: function() {
     var t = Utils.today();
     if (!BizReports.to) BizReports.to = t;
@@ -41,7 +42,9 @@ var BizReports = {
   render: function() {
     var pg = Utils.get('pg-reports'); if (!pg) return;
     var r = BizReports._range();
-    var tabs = [['stock', '📦 Stock'], ['cash', '💵 Cash flow'], ['payables', '🧾 Payables'], ['profit', '📈 Profit']];
+    var tabs = [['stock', '📦 Stock'], ['cash', '💵 Cash flow'], ['payables', '🧾 Payables'], ['profit', '📈 Profit']]
+      .filter(function(t){ return t[0] === 'stock' || (t[0] === 'profit' ? BizReports._canSeeCost() : BizReports._canSeeMoney()); });
+    if (!tabs.some(function(t){ return t[0] === BizReports.tab; })) BizReports.tab = 'stock';
     var dated = BizReports.tab === 'cash' || BizReports.tab === 'profit';
     pg.innerHTML = '<div class="page-header">'
       + '<div><div class="page-title">Business Reports</div><div class="page-sub">Stock, cash, suppliers and profit</div></div>'
@@ -59,8 +62,8 @@ var BizReports = {
         + '<div class="chip" onclick="BizReports.setPeriod(\'year\')">This year</div></div></div>' : '')
       + '<div id="br-body"></div><div style="height:40px"></div>';
     var body = Utils.get('br-body');
-    if (!BizReports._canSeeMoney() && BizReports.tab !== 'stock') {
-      body.innerHTML = '<div class="sec"><div class="empty"><div class="empty-icon">🔒</div><div class="empty-title">Only owners, managers and accountants can see money reports</div></div></div>';
+    if (BizReports.tab !== 'stock' && !(BizReports.tab === 'profit' ? BizReports._canSeeCost() : BizReports._canSeeMoney())) {
+      body.innerHTML = '<div class="sec"><div class="empty"><div class="empty-icon">🔒</div><div class="empty-title">You don\'t have permission to see this report. Ask the business owner.</div></div></div>';
       BizReports._csv = null; return;
     }
     if (BizReports.tab === 'stock') BizReports._stock(body);
@@ -91,7 +94,7 @@ var BizReports = {
 
   // ── 1. Stock by location ────────────────────────────────────────────────
   _stock: function(el) {
-    var cur = BizReports._cur(), money = BizReports._canSeeMoney();
+    var cur = BizReports._cur(), money = BizReports._canSeeCost();
     var locs = DB.getLocations();
     var prods = DB.getProducts().filter(function(p){ return p.status !== 'inactive'; });
     var tot = {}; locs.forEach(function(l){ tot[l.id] = { units: 0, value: 0, low: 0 }; });
@@ -249,7 +252,7 @@ var BizReports = {
       + BizReports._kpi(net >= 0 ? '📈' : '📉', 'Net profit', Utils.cur(net, cur), rev ? (net / rev * 100).toFixed(1) + '% of sales' : '', net >= 0 ? 'var(--ok)' : 'var(--er)')
       + '</div></div>';
     var pl = [['Sales', Utils.cur(rev, cur)], ['Cost of goods sold', '(' + Utils.cur(cogs, cur) + ')'], ['<b>Gross profit</b>', '<b>' + Utils.cur(gross, cur) + '</b>']]
-      .concat(Object.keys(byCat).sort(function(a, b){ return byCat[b] - byCat[a]; }).map(function(k){ return ['&nbsp;&nbsp;' + Utils.esc(k), '(' + Utils.cur(byCat[k], cur) + ')']; }));
+      .concat(Object.keys(byCat).sort(function(a, b){ return byCat[b] - byCat[a]; }).map(function(k){ return ['&nbsp;&nbsp;' + Utils.esc(k), (k === 'Salaries (payroll)' && !BizReports._can('view_salaries')) ? '— — —' : '(' + Utils.cur(byCat[k], cur) + ')']; }));
     var prods = Object.keys(byProd).map(function(k){ return byProd[k]; }).sort(function(a, b){ return (b.rev - b.cost) - (a.rev - a.cost); });
     var prodRows = prods.slice(0, 50).map(function(p){
       var gp = p.rev - p.cost;
