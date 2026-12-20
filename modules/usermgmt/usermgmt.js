@@ -690,46 +690,133 @@ var UserMgmt = {
   },
 
   /* ── AUDIT LOG TAB ──────────────────────────────────────── */
+  // The activity log is kept by the database (supabase/migrations/20261221090000_audit_log.sql):
+  // nobody can change or delete it from the app. Sign-ins and sign-outs are only kept on this device.
+  _audit: { rows: [], done: false, loading: false, err: '', verify: null },
+  _auditTables: {
+    sales: 'invoice', payments: 'payment', expenses: 'expense', payroll: 'salary payment', cash_entries: 'cash entry',
+    closings: 'daily closing', customers: 'customer', products: 'product', employees: 'employee', suppliers: 'supplier',
+    supplier_bills: 'supplier bill', purchase_orders: 'purchase order', quotations: 'quotation', grns: 'goods received',
+    allocations: 'expense allocation', monthly_statements: 'monthly statement', shipments: 'shipment',
+    settings: 'business settings', team: 'team member'
+  },
+  _auditVerbs: { add: 'added', change: 'changed', 'delete': 'deleted', restore: 'restored', remove: 'removed' },
+
   _renderAudit: function(el) {
     if (!Perms.can('view_audit_logs')) {
       el.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div><div class="empty-title">Restricted</div></div>';
       return;
     }
-    var logs = AuditLog.get();
-    var rows = logs.slice(0,100).map(function(l) {
-      var d    = new Date(l.timestamp);
-      var time = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-      var info = Perms.getRoleInfo(l.role);
-      return '<div style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:flex-start;padding:10px 14px;border-bottom:1px solid var(--bd)">'
-        + '<div style="font-size:18px">' + info.icon + '</div>'
-        + '<div><div style="font-size:12px;font-weight:700;color:var(--t1)">' + Utils.esc(l.userName) + ' · <span style="font-weight:500;color:var(--in)">' + l.action + '</span></div>'
-        + (l.detail ? '<div style="font-size:11px;color:var(--t2);margin-top:2px">' + Utils.esc(l.detail) + '</div>' : '')
-        + '</div>'
-        + '<div style="font-size:10px;color:var(--t3);white-space:nowrap;text-align:right">' + time + '</div>'
-        + '</div>';
-    }).join('');
+    UserMgmt._audit = { rows: [], done: false, loading: false, err: '', verify: null };
+    el.innerHTML = '<div class="sec" id="aud-wrap"></div>';
+    UserMgmt._auditPaint();
+    UserMgmt._auditMore();
+  },
 
-    el.innerHTML = '<div class="sec">'
-      + '<div style="padding:0 14px;display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">'
-      + '<div style="font-size:12px;color:var(--t2)">' + logs.length + ' total events</div>'
-      + '<button class="btn-ghost btn-sm" onclick="UserMgmt._exportAudit()">📥 Export</button>'
+  _auditMore: function() {
+    var A = UserMgmt._audit;
+    if (A.loading || A.done) return;
+    if (!DB._bizId || !DB.rpc) { A.err = 'Sign in to see the activity log.'; A.done = true; UserMgmt._auditPaint(); return; }
+    A.loading = true; A.err = ''; UserMgmt._auditPaint();
+    var last = A.rows.length ? A.rows[A.rows.length - 1].id : null;
+    DB.rpc('audit_log_list', { p_before: last, p_limit: 100 }).then(function(rows) {
+      rows = Array.isArray(rows) ? rows : [];
+      A.rows = A.rows.concat(rows); A.done = rows.length < 100; A.loading = false;
+      UserMgmt._auditPaint();
+    }, function(e) {
+      A.loading = false;
+      A.err = e && e.network ? 'You\'re offline. Connect to the internet to see the activity log.' : ((e && e.message) || 'Could not load the activity log.');
+      UserMgmt._auditPaint();
+    });
+  },
+
+  _auditVerify: function() {
+    var A = UserMgmt._audit;
+    A.verify = { checking: true }; UserMgmt._auditPaint();
+    DB.rpc('audit_log_verify', {}).then(function(r) {
+      r = Array.isArray(r) ? r[0] : r;
+      A.verify = r || { ok: false }; UserMgmt._auditPaint();
+    }, function(e) {
+      A.verify = { error: (e && e.network) ? 'You\'re offline.' : ((e && e.message) || 'Could not check the log.') }; UserMgmt._auditPaint();
+    });
+  },
+
+  _auditVal: function(v) {
+    if (v === null || v === undefined || v === '') return '—';
+    if (typeof v === 'object') { var t = JSON.stringify(v); return t.length > 40 ? (Array.isArray(v) ? v.length + ' items' : 'details') : t; }
+    return String(v);
+  },
+
+  _auditLine: function(l) {
+    var U = UserMgmt, cur = DB.getSettings().currency || '$';
+    var what = U._auditTables[l.table_name] || l.table_name;
+    var who = l.user_name || (l.via === 'server' ? 'System' : 'Someone');
+    var title = Utils.esc(who) + ' <span style="font-weight:500;color:var(--t2)">' + (U._auditVerbs[l.action] || l.action) + ' ' + Utils.esc(what) + '</span>'
+      + (l.label ? ' · ' + Utils.esc(l.label) : '')
+      + (l.amount != null && l.table_name !== 'products' && l.table_name !== 'team' ? ' · ' + Utils.cur(parseFloat(l.amount) || 0, cur) : '');
+    var ch = '';
+    if (l.action === 'change' && l.changes && typeof l.changes === 'object') {
+      ch = Object.keys(l.changes).slice(0, 6).map(function(k) {
+        var pr = l.changes[k] || [];
+        return '<b>' + Utils.esc(k) + '</b> ' + Utils.esc(U._auditVal(pr[0])) + ' → ' + Utils.esc(U._auditVal(pr[1]));
+      }).join(' · ') + (Object.keys(l.changes).length > 6 ? ' …' : '');
+    } else if (l.changes && l.changes.afterClosing) {
+      ch = '⚠️ entered after the day was closed';
+    }
+    var d = new Date(l.at);
+    var time = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    var col = l.action === 'delete' || l.action === 'remove' ? 'var(--er)' : l.action === 'change' ? 'var(--wa)' : 'var(--g)';
+    return '<div style="display:grid;grid-template-columns:4px 1fr auto;gap:10px;align-items:flex-start;padding:10px 14px;border-bottom:1px solid var(--bd)">'
+      + '<div style="align-self:stretch;border-radius:2px;background:' + col + '"></div>'
+      + '<div style="min-width:0"><div style="font-size:12.5px;font-weight:700;color:var(--t1);line-height:1.45">' + title + '</div>'
+      + (ch ? '<div style="font-size:11.5px;color:var(--t2);margin-top:3px;line-height:1.5;word-break:break-word">' + ch + '</div>' : '')
       + '</div>'
-      + (logs.length ? '<div class="card">' + rows + '</div>'
-        : '<div class="empty"><div class="empty-icon">📋</div><div class="empty-title">No audit logs yet</div></div>')
+      + '<div style="font-size:10.5px;color:var(--t3);white-space:nowrap;text-align:right">' + time + (l.via === 'server' && l.user_name ? '<br>via server' : '') + '</div>'
       + '</div>';
   },
 
+  _auditPaint: function() {
+    var el = Utils.get('aud-wrap'); if (!el) return;
+    var A = UserMgmt._audit, v = A.verify;
+    var vtxt = !v ? '' : v.checking ? '⏳ Checking…'
+      : v.error ? '⚠️ ' + Utils.esc(v.error)
+      : v.ok ? '✅ All ' + v.checked + ' entries are intact'
+      : '❌ The log was changed outside the app at entry ' + v.first_bad_id + '. Contact support.';
+    var local = AuditLog.get().filter(function(l){ return /LOGIN|LOGOUT|SWITCH/.test(l.action); }).slice(0, 20);
+    el.innerHTML =
+        '<div style="padding:0 14px;margin-bottom:10px;font-size:12px;color:var(--t2);line-height:1.5">'
+      + '🔒 Kept by the server. Every change to sales, money, stock, customers, suppliers, staff and settings is recorded with who made it. Nobody can edit or delete it — not even the owner.</div>'
+      + '<div style="padding:0 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'
+      + '<button class="btn-ghost btn-sm" onclick="UserMgmt._auditVerify()">🛡️ Check the log is intact</button>'
+      + '<button class="btn-ghost btn-sm" onclick="UserMgmt._exportAudit()"' + (A.rows.length ? '' : ' disabled') + '>📥 Export</button>'
+      + (vtxt ? '<span style="font-size:12px;font-weight:700;color:' + (v && v.ok ? 'var(--ok)' : v && v.checking ? 'var(--t2)' : 'var(--er)') + '">' + vtxt + '</span>' : '')
+      + '</div>'
+      + (A.rows.length ? '<div class="card">' + A.rows.map(UserMgmt._auditLine).join('') + '</div>' : '')
+      + (A.err ? '<div class="form-err" style="margin:10px 14px">' + Utils.esc(A.err) + '</div>' : '')
+      + (A.loading ? '<div style="padding:14px;text-align:center;color:var(--t2);font-size:12px">Loading…</div>'
+        : !A.done ? '<div style="padding:12px;text-align:center"><button class="btn-ghost btn-sm" onclick="UserMgmt._auditMore()">Load more</button></div>'
+        : (!A.rows.length && !A.err ? '<div class="empty"><div class="empty-icon">📋</div><div class="empty-title">Nothing recorded yet</div></div>' : ''))
+      + (local.length ? '<div style="padding:16px 14px 6px;font-size:11px;font-weight:800;color:var(--t3);letter-spacing:.04em">SIGN-INS ON THIS DEVICE</div><div class="card">'
+          + local.map(function(l){
+              var d = new Date(l.timestamp);
+              return '<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 14px;border-bottom:1px solid var(--bd);font-size:12px">'
+                + '<span>' + Utils.esc(l.userName) + ' · ' + Utils.esc(l.action.toLowerCase().replace('_', ' ')) + '</span>'
+                + '<span style="color:var(--t3)">' + d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span></div>';
+            }).join('') + '</div>' : '');
+  },
+
   _exportAudit: function() {
-    var logs = AuditLog.get();
-    var csv  = 'Time,User,Role,Action,Detail\n';
-    csv += logs.map(function(l) {
-      return [l.timestamp,l.userName,l.role,l.action,l.detail].map(function(v){ return '"' + (v||'').replace(/"/g,'""') + '"'; }).join(',');
+    var U = UserMgmt, rows = U._audit.rows;
+    var q = function(v){ return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    var csv = 'Time,User,Role,Via,Action,Record type,Record,Amount,Changes\n' + rows.map(function(l) {
+      return [l.at, l.user_name, l.user_role, l.via, l.action, U._auditTables[l.table_name] || l.table_name, l.label || l.record_id,
+              l.amount, l.changes ? JSON.stringify(l.changes) : ''].map(q).join(',');
     }).join('\n');
     var a = document.createElement('a');
     a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
-    a.download = 'audit_log_' + Utils.today() + '.csv';
+    a.download = 'activity_log_' + Utils.today() + '.csv';
     a.click();
-    Toast.show('Audit log exported ✓', 'ok');
+    Toast.show('Activity log exported ✓ (' + rows.length + ' entries)', 'ok');
   },
 
   /* ── ACTIVITY TAB ───────────────────────────────────────── */
