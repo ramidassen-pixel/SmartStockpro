@@ -84,7 +84,7 @@ var Stock = {
                   + '<div class="list-right">'
                   + '<div style="font-size:18px;font-weight:900;color:'+color+'">'+(isIn?'+':'')+Utils.num(mv.qty)+'</div>'
                   + '<div style="font-size:10px;color:var(--t3)">units</div>'
-                  + (mv.type==='count' && mv.value && (typeof Perms==='undefined' || Perms.can('view_financial'))
+                  + (mv.type==='count' && mv.value && (typeof Perms==='undefined' || Perms.can('view_cost_profit'))
                       ? '<div style="font-size:10.5px;font-weight:700;color:'+color+'">'+(mv.value>0?'+':'−')+Utils.cur(Math.abs(mv.value))+'</div>' : '')
                   + '</div></div>';
               }).join('')
@@ -131,7 +131,7 @@ var Stock = {
         + '<div id="adj-grn">'
         + '<div class="form-row">'
         + '<div class="fg"><label class="fl">Cost price per unit *</label>'
-        + '<input class="fi" id="adj-cost" type="number" step="0.01" min="0" value="'+(parseFloat(p.cost)||0)+'" oninput="Stock._adjPreview()"></div>'
+        + '<input class="fi" id="adj-cost" type="number" step="0.01" min="0" value="'+(Stock._seeCost()?(parseFloat(p.cost)||0):'')+'" placeholder="Cost of this delivery" oninput="Stock._adjPreview()"></div>'
         + '<div class="fg"><label class="fl">Supplier</label>'
         + '<select class="fi" id="adj-supp">'+suppOpts+'</select></div>'
         + '</div>'
@@ -159,10 +159,12 @@ var Stock = {
   },
   _adjProdChanged: function() {
     var p = Stock._adjProd(), c = Utils.get('adj-cost'), s = Utils.get('adj-supp');
-    if (p && c) c.value = parseFloat(p.cost)||0;
+    if (p && c) c.value = Stock._seeCost() ? (parseFloat(p.cost)||0) : '';
     if (p && s && p.defaultSupplierId) s.value = p.defaultSupplierId;
     Stock._adjPreview();
   },
+  // Cost prices are shown only with "See Cost Prices & Profit"; others can still record a delivery's cost
+  _seeCost: function() { return typeof Perms === 'undefined' || Perms.can('view_cost_profit'); },
   // The cost price becomes the weighted average of the stock on hand and this delivery
   _avgCost: function(p, qty, cost) {
     var oldQty = Math.max(0, parseFloat(p.qty)||0), oldCost = parseFloat(p.cost)||0;
@@ -174,6 +176,7 @@ var Stock = {
     var qty = parseFloat(Utils.val('adj-qty'))||0, cost = parseFloat(Utils.val('adj-cost'));
     if (qty <= 0 || isNaN(cost)) { el.innerHTML = 'Pick a supplier to list this delivery under Suppliers › Goods received, so its bill can be recorded.'; return; }
     var avg = Stock._avgCost(p, qty, cost);
+    if (!Stock._seeCost()) { el.innerHTML = 'Delivery value: <b>'+Utils.cur(qty*cost)+'</b>'; return; }
     el.innerHTML = 'Delivery value: <b>'+Utils.cur(qty*cost)+'</b> · cost price becomes <b>'+Utils.cur(avg)+'</b>'
       + ((parseFloat(p.cost)||0) !== Math.round(avg*100)/100 ? ' (was '+Utils.cur(p.cost||0)+')' : '');
   },
@@ -228,7 +231,7 @@ var Stock = {
     var newQty = parseFloat(np.qty)||0;
 
     Toast.show(p.name + ': ' + oldQty + ' → ' + newQty + ' ✓'
-      + (extra && Math.abs((parseFloat(np.cost)||0) - oldCost) > 0.005 ? ' · cost now ' + Utils.cur(np.cost) : '')
+      + (extra && Stock._seeCost() && Math.abs((parseFloat(np.cost)||0) - oldCost) > 0.005 ? ' · cost now ' + Utils.cur(np.cost) : '')
       + (grn ? ' · bill to record under Suppliers' : ''), 'ok');
     Modal.close();
     Stock.render();

@@ -187,10 +187,24 @@ var AI = {
         'Employees: ' + (DB.getEmployees ? DB.getEmployees().length : 0),
       ];
 
-      return lines.join('\n');
+      return AI._allowedLines(lines).join('\n');
     } catch(e) {
       return 'Error gathering business data: ' + e.message;
     }
+  },
+
+  // Cost, profit and salary figures go to the AI only for people allowed to see them
+  _can: function(k) { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can(k); },
+  _allowedLines: function(lines) {
+    var cost = AI._can('view_cost_profit'), sal = AI._can('view_salaries');
+    return lines.filter(function(l){
+      if (!cost && /COGS|Profit|Stock value \(at cost\)/.test(l)) return false;
+      if (!sal && /^Total salary paid|^Cash Available \(est\.\)/.test(l)) return false;
+      return true;
+    }).map(function(l){
+      // the top-products list is one line joined with \n
+      return cost ? l : l.replace(/, profit: [^)\n]*\)/g, ')');
+    });
   },
 
   // ── SIMPLE CONTEXT for regular chat ─────────────────────────────────────────
@@ -209,7 +223,7 @@ var AI = {
         'Out of stock (' + s.outStock.length + '): ' + s.outStock.slice(0,3).map(function(p){ return p.name; }).join(', '),
         'Total revenue this month: ' + cur + s.totalRev.toFixed(2),
         'Total expenses this month: ' + cur + s.totalExp.toFixed(2),
-        'Net profit: ' + cur + s.netProfit.toFixed(2),
+        AI._can('view_cost_profit') ? 'Net profit: ' + cur + s.netProfit.toFixed(2) : '',
         'Today revenue: ' + cur + s.todayRev.toFixed(2) + ' (' + s.todayCount + ' sales)',
         'Total customers: ' + custs.length,
         'Total sales (all time): ' + sales.length,

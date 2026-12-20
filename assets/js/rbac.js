@@ -23,6 +23,8 @@ var PERMISSIONS = {
   view_reports:        'View Reports',
   export_reports:      'Export Reports',
   view_financial:      'View Financial Data',
+  view_cost_profit:    'See Cost Prices & Profit',
+  view_salaries:       'See Salaries',
   manage_expenses:     'Manage Expenses',
   approve_transactions:'Approve Transactions',
   // Supply & Quotations
@@ -46,7 +48,7 @@ var PERM_GROUPS = [
   { label: 'Sales',               keys: ['create_sales','edit_sales','delete_sales','create_quotations','manage_customers'] },
   { label: 'Products & stock',    keys: ['create_products','edit_products','delete_products','manage_inventory'] },
   { label: 'Suppliers & buying',  keys: ['manage_suppliers','manage_purchases'] },
-  { label: 'Money',               keys: ['view_financial','view_reports','export_reports','manage_expenses','manage_payroll','approve_transactions'] },
+  { label: 'Money',               keys: ['view_financial','view_cost_profit','view_salaries','view_reports','export_reports','manage_expenses','manage_payroll','approve_transactions'] },
   { label: 'System',              keys: ['access_ai','access_settings','backup_database','view_audit_logs','manage_users','manage_branches'] },
 ];
 
@@ -94,6 +96,7 @@ var ROLE_PRESETS = {
       manage_inventory:true, manage_customers:true, manage_suppliers:true,
       manage_payroll:true, manage_users:true,
       view_reports:true, export_reports:true, view_financial:true,
+      view_cost_profit:true, view_salaries:true,
       manage_expenses:true, approve_transactions:true,
       create_quotations:true, manage_purchases:true,
       access_settings:true, access_ai:true,
@@ -107,6 +110,7 @@ var ROLE_PRESETS = {
     icon:  '📊',
     permissions: {
       view_reports:true, export_reports:true, view_financial:true,
+      view_cost_profit:true, view_salaries:true,
       manage_expenses:true, manage_payroll:true,
       create_quotations:true, access_ai:true,
     },
@@ -120,6 +124,7 @@ var ROLE_PRESETS = {
       create_products:true, edit_products:true, manage_inventory:true,
       manage_suppliers:true, manage_purchases:true,
       view_reports:true, create_quotations:true,
+      view_cost_profit:true,
     },
   },
   sales_employee: {
@@ -139,6 +144,7 @@ var ROLE_PRESETS = {
     icon:  '👁️',
     permissions: {
       view_reports:true, view_financial:true, view_audit_logs:true,
+      view_cost_profit:true, view_salaries:true,
     },
   },
 };

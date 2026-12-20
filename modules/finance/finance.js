@@ -50,7 +50,10 @@ var Finance = {
     var cur       = settings.currency || '$';
     var user        = Auth.currentUser || {};
     var role        = (user.role || 'owner').toLowerCase();
-    var canSeeMoney = (role==='owner'||role==='admin'||role==='primary_admin'||role==='primary admin'||role==='manager'||role==='store_manager'||role==='accountant');
+    // Follows the owner's Access screen (this page itself needs View Financial Data)
+    var canSeeMoney = Finance._can('view_financial');
+    var seeProfit   = Finance._can('view_cost_profit');   // cost of goods, profit, margins
+    var seeSalary   = Finance._can('view_salaries');      // salary totals
     var mask        = '— — —';
     function showM(v) { return canSeeMoney ? Utils.cur(v, cur) : mask; }
     function showPct(v) { return canSeeMoney ? (parseFloat(v)||0).toFixed(1)+'%' : mask; }
@@ -139,14 +142,14 @@ var Finance = {
       // Cash Available — Blue
       + Finance._heroCard('💵','CASH AVAILABLE',Utils.cur(cashAvailable,cur),cashTracked?'Cash Accounts balance':'Estimate from records','var(--in)','var(--inb)','var(--in)')
       // Gross Profit — Green
-      + Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),grossMargin+'% margin'+(costWarn?' ⚠️':''),grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
+      + (!seeProfit ? '' : Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),grossMargin+'% margin'+(costWarn?' ⚠️':''),grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
       // Net Profit — Green or Red
-      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),netMargin+'% margin'+(costWarn?' ⚠️':''),netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)')
+      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),netMargin+'% margin'+(costWarn?' ⚠️':''),netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)'))
       + '</div>';
 
     // ── WARNING: SALES WITH NO COST PRICE ────────────────────────────────────
     var missingTop = Object.keys(noCostProds).sort(function(a,b){ return noCostProds[b]-noCostProds[a]; }).slice(0,5);
-    var costWarnHtml = costWarn ? '<div class="sec"><div class="card card-body" style="border:1px solid var(--wa);background:var(--wab)">'
+    var costWarnHtml = costWarn && seeProfit ? '<div class="sec"><div class="card card-body" style="border:1px solid var(--wa);background:var(--wab)">'
       + '<div style="font-size:14px;font-weight:800;color:var(--wa);margin-bottom:6px">⚠️ '+noCostPct.toFixed(0)+'% of sales have no cost price</div>'
       + '<div style="font-size:12px;color:var(--t2);line-height:1.5">'+Utils.cur(noCostRev,cur)+' of sales were recorded without a cost price, so cost of goods is too low and the profit and margins below are too high.'
       + (costedMargin!==null ? ' On the sales that do have a cost, gross margin is <strong style="color:var(--t1)">'+costedMargin+'%</strong>.' : '')
@@ -167,7 +170,7 @@ var Finance = {
         + '</div>';
     }
 
-    var plHtml = '<div class="sec">'
+    var plHtml = !seeProfit ? '' : '<div class="sec">'
       + '<div class="sec-title">📊 Profit &amp; Loss Statement</div>'
       + '<div class="card card-body">'
       + plRow('Total Sales Revenue',          Utils.cur(totalSales,cur),  'var(--g)')
@@ -191,7 +194,7 @@ var Finance = {
     });
     var cogsKeys = Object.keys(prodCOGS).sort(function(a,b){ return prodCOGS[b].cost-prodCOGS[a].cost; }).slice(0,10);
 
-    var cogsHtml = cogsKeys.length ? '<div class="sec">'
+    var cogsHtml = cogsKeys.length && seeProfit ? '<div class="sec">'
       + '<div class="sec-title">🏷️ COGS Breakdown by Product</div>'
       + '<div class="card">'
       + '<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:4px;padding:8px 14px;border-bottom:1px solid var(--bd);font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.08em">'
@@ -232,7 +235,7 @@ var Finance = {
       + '<span style="color:var(--t1)">Total Cash In</span><span style="color:var(--ok);font-family:var(--fm)">'+Utils.cur(totalCashIn,cur)+'</span></div>'
       + '<div style="font-size:10px;font-weight:800;color:var(--er);text-transform:uppercase;letter-spacing:.1em;margin:14px 0 8px;padding-top:10px;border-top:1px solid var(--bd)">CASH OUT</div>'
       + cashRow('Expenses Paid', Utils.cur(expCashOut,cur), 'var(--er)')
-      + (salaryPaid>0 ? cashRow('Salary Payments', Utils.cur(salaryPaid,cur), 'var(--er)') : '')
+      + (salaryPaid>0 ? cashRow('Salary Payments', seeSalary ? Utils.cur(salaryPaid,cur) : mask, 'var(--er)') : '')
       + (supplierPaid>0 ? cashRow('Supplier Payments', Utils.cur(supplierPaid,cur), 'var(--er)', 'Paid on supplier bills') : '')
       + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:1px solid var(--bd2);margin-top:4px">'
       + '<span style="color:var(--t1)">Total Cash Out</span><span style="color:var(--er);font-family:var(--fm)">'+Utils.cur(totalCashOut,cur)+'</span></div>'
@@ -294,7 +297,7 @@ var Finance = {
 
     // ── SALARY SUMMARY ───────────────────────────────────────────────────────
     var salHtml = '';
-    if (salaryAllTime > 0) {
+    if (salaryAllTime > 0 && seeSalary) {
       var emps = DB.getEmployees();
       salHtml = '<div class="sec">'
         + '<div class="sec-title">👔 Salary Summary</div>'
@@ -315,8 +318,8 @@ var Finance = {
 
     // ── ASSEMBLE ─────────────────────────────────────────────────────────────
     pg.innerHTML = '<div class="page-header">'
-      + '<div><div class="page-title">Finance</div><div class="page-sub">Cash &amp; Profit Summary · All time</div></div>'
-      + '<div class="page-actions"><button class="btn-ghost btn-sm" onclick="Finance.printSummary()">🖨 Print</button></div>'
+      + '<div><div class="page-title">Finance</div><div class="page-sub">Cash'+(seeProfit?' &amp; Profit':'')+' Summary · All time</div></div>'
+      + '<div class="page-actions">'+(seeProfit?'<button class="btn-ghost btn-sm" onclick="Finance.printSummary()">🖨 Print</button>':'')+'</div>'
       + '</div>'
       + heroCards
       + costWarnHtml
@@ -330,6 +333,8 @@ var Finance = {
       + statsHtml;
   },
 
+  _can: function(k) { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can(k); },
+
   // ── HERO CARD HELPER ───────────────────────────────────────────────────────
   _heroCard: function(icon, label, value, sub, color, bg, textColor) {
     return '<div style="background:'+bg+';border:1px solid '+color+'28;border-radius:var(--r14);padding:15px 13px;position:relative;overflow:hidden">'
@@ -342,6 +347,8 @@ var Finance = {
 
   // ── PRINT CASH & PROFIT SUMMARY ───────────────────────────────────────────
   printSummary: function() {
+    // The printout is mostly profit; it needs See Cost Prices & Profit
+    if (!Finance._can('view_cost_profit')) { Toast.show('You don\'t have permission to see profit figures','err'); return; }
     var settings = DB.getSettings();
     var cur      = settings.currency || '$';
     var bizName  = settings.bizName  || 'SmartStock Pro';
@@ -407,7 +414,7 @@ var Finance = {
       + '<tr><td>Paid at the time of sale</td><td class="right green">'+Utils.cur(cash.fromSales,cur)+'</td></tr>'
       + (cash.collected>0?'<tr><td>Debt collections</td><td class="right green">'+Utils.cur(cash.collected,cur)+'</td></tr>':'')
       + '<tr><td>Less: Expenses Paid</td><td class="right red">('+Utils.cur(cash.expenses,cur)+')</td></tr>'
-      + (cash.salary>0?'<tr><td>Less: Salary Paid</td><td class="right red">('+Utils.cur(cash.salary,cur)+')</td></tr>':'')
+      + (cash.salary>0?'<tr><td>Less: Salary Paid</td><td class="right red">('+(Finance._can('view_salaries')?Utils.cur(cash.salary,cur):'— — —')+')</td></tr>':'')
       + (cash.supplier>0?'<tr><td>Less: Supplier Payments</td><td class="right red">('+Utils.cur(cash.supplier,cur)+')</td></tr>':'')
       + (Math.abs(cash.other)>=0.01?'<tr><td>Opening balances, owner money &amp; adjustments</td><td class="right">'+Utils.cur(cash.other,cur)+'</td></tr>':'')
       + '<tr class="total-row"><td class="bold">Cash Available</td><td class="right bold blue">'+Utils.cur(cash.balance,cur)+'</td></tr>'

@@ -20,14 +20,19 @@ var Dashboard = {
     var dow       = now.getDay(); // 0=Sun
 
     // ── Role visibility ───────────────────────────────────────────────────
-    var canSeeMoney = (role==='owner'||role==='admin'||role==='primary_admin'||role==='primary admin'||role==='manager'||role==='store_manager'||role==='accountant');
+    // Follows the owner's Access screen: money needs View Reports or View Financial Data,
+    // profit figures need See Cost Prices & Profit
+    var _perm = function(k){ return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can(k); };
+    var canSeeMoney = _perm('view_financial') || _perm('view_reports');
+    var noProfit = !_perm('view_cost_profit');
     var mask = '— — —';
     function showMoney(val) { return canSeeMoney ? Utils.cur(val, cur) : mask; }
     // Privacy lock — hides every profit figure on the Dashboard: the Today's profit card, the
     // "Today and this month" table and margins, the 7-day sales card and Top products today.
-    var locked = typeof Privacy !== 'undefined' && Privacy.masked();
+    // Without See Cost Prices & Profit the figures stay hidden and can't be shown.
+    var locked = noProfit || (typeof Privacy !== 'undefined' && Privacy.masked());
     function privMoney(val) { return locked ? cur + '••••' : showMoney(val); }
-    var eyeBtn = (typeof Privacy !== 'undefined')
+    var eyeBtn = (typeof Privacy !== 'undefined' && !noProfit)
       ? '<button class="pv-toggle'+(locked?'':' pv-on')+'" onclick="Privacy.toggle()" title="'+(locked?'Show figures':'Hide figures')+'" aria-label="'+(locked?'Show today\'s figures':'Hide today\'s figures')+'" aria-pressed="'+(!locked)+'">'
         + Icons.svg(locked?'eye-off':'eye',20) + '<span>'+(locked?'Show':'Hide')+'</span></button>'
       : '';
