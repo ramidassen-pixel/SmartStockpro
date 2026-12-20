@@ -397,6 +397,14 @@ var Sales = {
       return;
     }
     var ids = Object.keys(this._sel);
+    var lockedDays = {};
+    DB.getSales().forEach(function(s){ if (Sales._sel[s.id] && DB.dayLocked(s.date)) lockedDays[s.date] = true; });
+    var ld = Object.keys(lockedDays).sort();
+    if (ld.length) {
+      var e2 = Utils.get('del-err');
+      if (e2) { e2.textContent = 'Some invoices are on days closed in Daily Closing (' + ld.slice(0, 5).map(Utils.date).join(', ') + (ld.length > 5 ? '…' : '') + '). Ask a manager to reopen those days, or unselect them.'; e2.classList.remove('hidden'); }
+      return;
+    }
     DB.deleteSales(ids);
     Modal.close();
     this._sel = {}; this._selMode = false; this._selDay = ''; this._selMonth = '';
@@ -536,10 +544,7 @@ var Sales = {
   // ── EDIT A SAVED INVOICE ───────────────────────────────────────────────────
   _canEdit: function() { return typeof Perms === 'undefined' || Perms.can('edit_sales'); },
   // A day saved in Daily Closing is locked until a manager reopens it
-  _dayLocked: function(date) {
-    var c = DB.getClosing ? DB.getClosing(date) : null;
-    return !!(c && c.status !== 'open');
-  },
+  _dayLocked: function(date) { return DB.dayLocked(date); },
   openEdit: function(id) {
     var s = DB.getSales().find(function(x){ return x.id===id; }); if (!s) return;
     if (!this._canEdit()) { Toast.show('You don\'t have permission to edit sales', 'err'); return; }
@@ -1109,6 +1114,7 @@ var Sales = {
       location: DB.hasLocations() ? Sales._loc() : null,
       soldBy: soldBy,
     };
+    if (!DB.needOpenDay(form.date)) return;
     var _isMainLoc = !form.location || form.location === DB.mainLocationId();
 
     // Online: the server checks stock, reduces it and fixes the invoice number in one step
@@ -1419,6 +1425,8 @@ var Sales = {
   },
 
   del: function(id){
+    var ds=DB.getSales().find(function(x){ return x.id===id; });
+    if (ds && !DB.needOpenDay(ds.date)) return;
     confirmDel('Delete this invoice?',function(){ DB.deleteSale(id); Toast.show('Deleted','warn'); Sales.render(); });
   },
 

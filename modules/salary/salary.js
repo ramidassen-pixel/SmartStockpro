@@ -416,6 +416,7 @@ var Salary = {
       method: method, notes: notes,
       paidAt: new Date().toISOString(), date: Utils.today(),
     };
+    if (!DB.needOpenDay(record.date)) return;
     DB.addPayroll(record);
 
     // Update each loan balance & history

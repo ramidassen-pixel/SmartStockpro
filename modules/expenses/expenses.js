@@ -111,6 +111,7 @@ var Expenses = {
   save: function() {
     var amt = parseFloat(Utils.val('ef-amt')||0);
     if (!amt) { Toast.show('Amount is required','err'); return; }
+    if (!DB.needOpenDay(Utils.val('ef-date') || Utils.today())) return;
     DB.addExpense({
       category: (Utils.get('ef-cat')||{value:'Other'}).value,
       description: Utils.val('ef-desc'),
@@ -125,6 +126,8 @@ var Expenses = {
   },
 
   del: function(id) {
+    var ex = DB.getExpenses().find(function(x){ return x.id === id; });
+    if (ex && !DB.needOpenDay(ex.date)) return;
     confirmDel('Delete this expense?', function(){
       DB.deleteExpense(id);
       Toast.show('Deleted','warn');

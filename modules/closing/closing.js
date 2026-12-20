@@ -497,7 +497,25 @@ var ClosingReport = {
         + '⚠️ Records for this day changed after it was closed: ' + moved.join('; ') + '. The report shows the figures saved at closing.'
         + (R._canApprove() ? ' Reopen it to close again with the new figures.' : '') + '</div>';
     }
+    // Recorded for this day after it was closed (kept, and flagged by the database)
+    var late = R._lateEntries(rec.date);
+    if (late.length) h += '<div style="margin-top:8px;padding:10px 12px;background:var(--wab);border:1px solid var(--wabd);border-radius:var(--r8);font-size:12.5px;color:var(--wa);line-height:1.5">'
+      + '⚠️ ' + late.length + ' record' + (late.length > 1 ? 's were' : ' was') + ' entered for this day after it was closed: '
+      + late.slice(0, 6).map(function(x){ return Utils.esc(x); }).join('; ') + (late.length > 6 ? '…' : '')
+      + '. They are not in the figures saved at closing.' + (R._canApprove() ? ' Check them, then reopen and close the day again if they are right.' : '') + '</div>';
     return h + '</div>';
+  },
+
+  // Sales, payments, expenses, salaries and cash entries the database flagged as
+  // recorded for `date` after that day was closed (data.afterClosing)
+  _lateEntries: function(date) {
+    var out = [], d10 = function(v){ return String(v || '').slice(0, 10); };
+    DB.getSales().forEach(function(s){ if (s.afterClosing && s.date === date) out.push('invoice ' + (s.invoiceNo || s.id) + ' ' + ClosingReport._usd(s.total)); });
+    (DB.getPayments ? DB.getPayments() : []).forEach(function(p){ if (p.afterClosing && d10(p.paidAt || p.date) === date) out.push('payment ' + ClosingReport._usd(p.amount)); });
+    DB.getExpenses().forEach(function(e){ if (e.afterClosing && e.date === date) out.push('expense ' + ClosingReport._usd(e.amount)); });
+    DB.getPayroll().forEach(function(p){ if (p.afterClosing && d10(p.date || p.paidAt) === date) out.push('salary ' + ClosingReport._usd(p.netPay || p.amount)); });
+    DB.getCashEntries().forEach(function(e){ if (e.afterClosing && e.date === date) out.push((e.type || 'cash') + ' entry ' + ClosingReport._usd(e.amount)); });
+    return out;
   },
 
   _signoff: function(rec) {

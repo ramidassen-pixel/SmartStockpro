@@ -786,6 +786,7 @@ var Quotations = {
 
   _doConvert: function(id) {
     var q = DB.getQuotations().find(function(x){ return x.id===id; }); if(!q) return;
+    if (!DB.needOpenDay(Utils.today())) return;
     var method = (Utils.get('cv-method')||{value:'Cash'}).value;
     var paid   = Math.min(parseFloat(Utils.val('cv-paid')||0), q.total);
     var balance= Math.max(0, q.total-paid);
