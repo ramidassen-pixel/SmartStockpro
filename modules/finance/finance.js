@@ -1,5 +1,48 @@
 /* === finance.js === */
 var Finance = {
+  // Money in and out from the same ledger as the Cash Accounts page (DB.cashLedger), which counts
+  // each payment once. (Every sale also saves an "Initial payment" record, so adding paid invoices
+  // AND payments counted most sales twice.) With Cash Accounts set up (opening balance + start date)
+  // this is the real balance; without it, an estimate from everything recorded since the first sale.
+  _cash: function() {
+    var tracked = !!(DB.cashReady && DB.cashReady());
+    var ledger  = DB.cashLedger(tracked ? undefined : '0000-01-01');
+    var by = {};
+    ledger.forEach(function(l){ by[l.kind] = (by[l.kind]||0) + l.amount; });
+    function k(n) { return Math.round((by[n]||0)*100)/100; }
+    var r = {
+      tracked:   tracked,
+      fromSales: k('sale'),                       // paid at the time of sale
+      collected: k('collection'),                 // paid later on credit sales
+      expenses: -k('expense'),
+      salary:   -k('salary'),
+      supplier: -k('supplier'),
+      other:     k('opening') + k('owner') + k('paid_out') + k('adjustment') + k('transfer'),
+      balance:   Math.round(ledger.reduce(function(a,l){ return a+l.amount; }, 0)*100)/100,
+    };
+    r.totalIn  = r.fromSales + r.collected;
+    r.totalOut = r.expenses + r.salary + r.supplier;
+    return r;
+  },
+
+  // Revenue from items sold without a cost price. Those add nothing to COGS, so profit looks
+  // too high. A sale with no item lines counts in full; item shares are taken after discount.
+  _noCost: function(sales) {
+    var rev = 0, prods = {};
+    sales.forEach(function(s){
+      var total = parseFloat(s.total)||0, items = s.items||[];
+      var lineRev = items.reduce(function(a,i){ return a+(parseFloat(i.price)||0)*(parseInt(i.qty)||1); }, 0);
+      if (!items.length || lineRev <= 0) { rev += total; return; }
+      items.forEach(function(i){
+        if ((parseFloat(i.cost)||0) > 0) return;
+        var r = (parseFloat(i.price)||0)*(parseInt(i.qty)||1);
+        rev += total * r / lineRev;
+        if (i.name) prods[i.name] = (prods[i.name]||0) + r;
+      });
+    });
+    return { rev: rev, prods: prods };
+  },
+
   render: function() {
     var pg = Utils.get('pg-finance');
     if (!pg) return;
@@ -29,6 +72,15 @@ var Finance = {
       }, 0);
     }, 0);
 
+    // ── B2. SALES WITH NO COST PRICE ──────────────────────────────────────────
+    // An item sold without a cost price adds nothing to COGS, so profit looks too high.
+    // Work out how much of revenue that is (a sale with no item lines counts fully).
+    var nc = Finance._noCost(sales), noCostRev = nc.rev, noCostProds = nc.prods;
+    var noCostPct    = totalSales > 0 ? noCostRev/totalSales*100 : 0;
+    var costedRev    = totalSales - noCostRev;
+    var costedMargin = costedRev > 0 ? ((costedRev-totalCOGS)/costedRev*100).toFixed(1) : null;
+    var costWarn     = noCostPct >= 5;                   // under 5% the margins are close enough
+
     // ── C. GROSS PROFIT ──────────────────────────────────────────────────────
     var grossProfit = totalSales - totalCOGS;
     var grossMargin = totalSales > 0 ? (grossProfit/totalSales*100).toFixed(1) : '0.0';
@@ -44,15 +96,17 @@ var Finance = {
     var netMargin  = totalSales > 0 ? (netProfit/totalSales*100).toFixed(1) : '0.0';
 
     // ── F. CASH AVAILABLE ────────────────────────────────────────────────────
-    // Only count ACTUALLY PAID sales — exclude unpaid credit
-    var cashFromSales = sales.filter(function(s){ return s.status==='Paid'; })
-      .reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
+    // Taken from the same money ledger as the Cash Accounts page (DB.cashLedger), which counts
+    // each payment once. (Every sale also saves an "Initial payment" record, so adding paid
+    // invoices AND payments counted most sales twice.)
+    // With Cash Accounts set up (an opening balance and start date) this is the real balance;
+    // without it, it is an estimate from everything recorded since the first sale.
+    var cash = Finance._cash();
+    var cashTracked = cash.tracked, cashFromSales = cash.fromSales, debtCollected = cash.collected;
+    var expCashOut = cash.expenses, salaryPaid = cash.salary, supplierPaid = cash.supplier, otherMoves = cash.other;
+    var totalCashIn = cash.totalIn, totalCashOut = cash.totalOut, cashAvailable = cash.balance;
 
-    // Partial payments collected
-    var cashFromPartial = sales.filter(function(s){ return s.status==='Partial'; })
-      .reduce(function(a,s){ return a+(parseFloat(s.amountPaid)||0); }, 0);
-
-    // Payment method breakdown (only from collected money)
+    // Payment method breakdown (money collected on sales)
     var payMethods = { Cash:0, 'Mobile Money':0, 'Bank Transfer':0, Other:0 };
     sales.forEach(function(s){
       if (s.status === 'Paid' || s.status === 'Partial') {
@@ -62,23 +116,10 @@ var Finance = {
         else payMethods['Other'] = (payMethods['Other']||0) + collected;
       }
     });
+    var payTotal = Object.keys(payMethods).reduce(function(a,m){ return a+payMethods[m]; }, 0);
 
-    // Debt collections (balance payments recorded in payments table)
-    var payments     = DB.getPayments ? DB.getPayments() : [];
-    var debtCollected= payments.reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
-
-    // Cash out: expenses paid
-    var expCashOut = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-
-    // Cash out: salary paid
-    var salaryPaid = payroll.reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
-
-    // Cash out: payments made on supplier bills
-    var supplierPaid = DB.supplierPayments().reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
-
-    var totalCashIn  = cashFromSales + cashFromPartial + debtCollected;
-    var totalCashOut = expCashOut + salaryPaid + supplierPaid;
-    var cashAvailable= totalCashIn - totalCashOut;
+    // All-time salary paid, for the salary summary
+    var salaryAllTime = payroll.reduce(function(a,p){ return a+(parseFloat(p.netPay || p.amount)||0); }, 0);
 
     // Outstanding debt (credit still owed)
     var creditOutstanding = sales.filter(function(s){ return s.status!=='Paid'; })
@@ -96,12 +137,25 @@ var Finance = {
       // Total Sales — Gold
       + Finance._heroCard('💰','TOTAL SALES',Utils.cur(totalSales,cur),sales.length+' invoices','var(--g)','var(--gb)','var(--g)')
       // Cash Available — Blue
-      + Finance._heroCard('💵','CASH AVAILABLE',Utils.cur(cashAvailable,cur),'Actual cash on hand','var(--in)','var(--inb)','var(--in)')
+      + Finance._heroCard('💵','CASH AVAILABLE',Utils.cur(cashAvailable,cur),cashTracked?'Cash Accounts balance':'Estimate from records','var(--in)','var(--inb)','var(--in)')
       // Gross Profit — Green
-      + Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),grossMargin+'% margin',grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
+      + Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),grossMargin+'% margin'+(costWarn?' ⚠️':''),grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
       // Net Profit — Green or Red
-      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),netMargin+'% margin',netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)')
+      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),netMargin+'% margin'+(costWarn?' ⚠️':''),netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)')
       + '</div>';
+
+    // ── WARNING: SALES WITH NO COST PRICE ────────────────────────────────────
+    var missingTop = Object.keys(noCostProds).sort(function(a,b){ return noCostProds[b]-noCostProds[a]; }).slice(0,5);
+    var costWarnHtml = costWarn ? '<div class="sec"><div class="card card-body" style="border:1px solid var(--wa);background:var(--wab)">'
+      + '<div style="font-size:14px;font-weight:800;color:var(--wa);margin-bottom:6px">⚠️ '+noCostPct.toFixed(0)+'% of sales have no cost price</div>'
+      + '<div style="font-size:12px;color:var(--t2);line-height:1.5">'+Utils.cur(noCostRev,cur)+' of sales were recorded without a cost price, so cost of goods is too low and the profit and margins below are too high.'
+      + (costedMargin!==null ? ' On the sales that do have a cost, gross margin is <strong style="color:var(--t1)">'+costedMargin+'%</strong>.' : '')
+      + '</div>'
+      + (missingTop.length ? '<div style="font-size:11px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;margin:10px 0 4px">Biggest sellers with no cost</div>'
+          + missingTop.map(function(n){ return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0"><span style="color:var(--t1)">'+Utils.esc(n)+'</span><span style="color:var(--t2)">'+Utils.cur(noCostProds[n],cur)+' sold</span></div>'; }).join('')
+        : '')
+      + '<button class="btn-ghost btn-sm" style="margin-top:10px" onclick="Router.go(\'products\')">Add cost prices in Products →</button>'
+      + '</div></div>' : '';
 
     // ── FULL P&L STATEMENT ───────────────────────────────────────────────────
     function plRow(label, val, color, isBold, isBig) {
@@ -168,10 +222,12 @@ var Finance = {
     var cashHtml = '<div class="sec">'
       + '<div class="sec-title">💵 Cash Available Calculation</div>'
       + '<div class="card card-body">'
+      + '<div style="font-size:11px;color:var(--t3);margin-bottom:10px">'+(cashTracked
+          ? 'From Cash Accounts since '+Utils.date(DB.cashStart())+' (drawer, Mobile Money and bank together).'
+          : 'Worked out from what was recorded since the first sale. It is not a count, and it has no opening balance.')+'</div>'
       + '<div style="font-size:10px;font-weight:800;color:var(--ok);text-transform:uppercase;letter-spacing:.1em;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--bd)">CASH IN</div>'
-      + cashRow('Cash Sales (Paid invoices)', Utils.cur(cashFromSales,cur), 'var(--ok)')
-      + cashRow('Partial Payments Collected', Utils.cur(cashFromPartial,cur), 'var(--ok)', 'From partial/installment sales')
-      + (debtCollected>0 ? cashRow('Debt Collections', Utils.cur(debtCollected,cur), 'var(--ok)', 'Balance payments from customers') : '')
+      + cashRow('Paid at the time of sale', Utils.cur(cashFromSales,cur), 'var(--ok)')
+      + (debtCollected>0 ? cashRow('Debt Collections', Utils.cur(debtCollected,cur), 'var(--ok)', 'Paid later on credit sales') : '')
       + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:1px solid var(--bd2);margin-top:4px">'
       + '<span style="color:var(--t1)">Total Cash In</span><span style="color:var(--ok);font-family:var(--fm)">'+Utils.cur(totalCashIn,cur)+'</span></div>'
       + '<div style="font-size:10px;font-weight:800;color:var(--er);text-transform:uppercase;letter-spacing:.1em;margin:14px 0 8px;padding-top:10px;border-top:1px solid var(--bd)">CASH OUT</div>'
@@ -180,9 +236,11 @@ var Finance = {
       + (supplierPaid>0 ? cashRow('Supplier Payments', Utils.cur(supplierPaid,cur), 'var(--er)', 'Paid on supplier bills') : '')
       + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:1px solid var(--bd2);margin-top:4px">'
       + '<span style="color:var(--t1)">Total Cash Out</span><span style="color:var(--er);font-family:var(--fm)">'+Utils.cur(totalCashOut,cur)+'</span></div>'
+      + (Math.abs(otherMoves)>=0.01 ? cashRow('Opening balances, owner money &amp; count adjustments', Utils.cur(otherMoves,cur), otherMoves>=0?'var(--ok)':'var(--er)', 'Entered on the Cash Accounts page') : '')
       + '<div style="display:flex;justify-content:space-between;padding:12px 0;font-weight:900;font-size:18px;border-top:2px solid var(--in);margin-top:6px">'
       + '<span style="color:var(--t1)">CASH AVAILABLE</span><span style="color:var(--in);font-family:var(--fm)">'+Utils.cur(cashAvailable,cur)+'</span></div>'
       + (creditOutstanding>0 ? '<div style="font-size:11px;color:var(--wa);font-weight:600;margin-top:4px">⚠️ '+Utils.cur(creditOutstanding,cur)+' still owed by customers (not included in cash)</div>' : '')
+      + (cashTracked ? '' : '<button class="btn-ghost btn-sm" style="margin-top:10px" onclick="Router.go(\'cash\')">Set up Cash Accounts to track real cash →</button>')
       + '</div></div>';
 
     // ── PAYMENT METHOD BREAKDOWN ─────────────────────────────────────────────
@@ -191,7 +249,7 @@ var Finance = {
       + '<div class="sec-title">💳 Collections by Payment Method</div>'
       + '<div class="card card-body">'
       + Object.keys(payMethods).filter(function(m){ return payMethods[m]>0; }).map(function(m){
-          var pct = totalCashIn>0 ? Math.round((payMethods[m]/totalCashIn)*100) : 0;
+          var pct = payTotal>0 ? Math.round((payMethods[m]/payTotal)*100) : 0;
           return '<div style="margin-bottom:12px">'
             + '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">'
             + '<span style="color:var(--t2)">'+Utils.esc(m)+'</span>'
@@ -236,12 +294,12 @@ var Finance = {
 
     // ── SALARY SUMMARY ───────────────────────────────────────────────────────
     var salHtml = '';
-    if (salaryPaid > 0) {
+    if (salaryAllTime > 0) {
       var emps = DB.getEmployees();
       salHtml = '<div class="sec">'
         + '<div class="sec-title">👔 Salary Summary</div>'
         + '<div class="card card-body">'
-        + '<div class="report-row"><span class="report-label">Total Salary Paid</span><span class="report-val err">'+Utils.cur(salaryPaid,cur)+'</span></div>'
+        + '<div class="report-row"><span class="report-label">Total Salary Paid</span><span class="report-val err">'+Utils.cur(salaryAllTime,cur)+'</span></div>'
         + '<div class="report-row"><span class="report-label">Employees</span><span class="report-val">'+emps.length+'</span></div>'
         + '<div class="report-row"><span class="report-label">Monthly Payroll Budget</span><span class="report-val gold">'+Utils.cur(emps.reduce(function(a,e){ return a+(parseFloat(e.salary)||0); },0),cur)+'</span></div>'
         + '</div></div>';
@@ -261,6 +319,7 @@ var Finance = {
       + '<div class="page-actions"><button class="btn-ghost btn-sm" onclick="Finance.printSummary()">🖨 Print</button></div>'
       + '</div>'
       + heroCards
+      + costWarnHtml
       + plHtml
       + cogsHtml
       + cashHtml
@@ -299,10 +358,9 @@ var Finance = {
     var manualExp  = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
     var totalExp   = manualExp + allocTot;
     var netProfit  = grossProfit - totalExp;
-    var cashFromSales  = sales.filter(function(s){ return s.status==='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var cashFromPart   = sales.filter(function(s){ return s.status==='Partial'; }).reduce(function(a,s){ return a+(parseFloat(s.amountPaid)||0); }, 0);
-    var salaryPaid     = payroll.reduce(function(a,p){ return a+(parseFloat(p.amount)||0); }, 0);
-    var cashAvailable  = cashFromSales + cashFromPart - manualExp - salaryPaid;
+    var cash       = Finance._cash();
+    var noCostRev  = Finance._noCost(sales).rev;
+    var noCostPct  = totalSales > 0 ? noCostRev/totalSales*100 : 0;
 
     var css = 'body{font-family:Arial,sans-serif;font-size:13px;color:#111;padding:20px;max-width:700px;margin:0 auto}'
       + 'h1{font-size:22px;font-weight:900;margin:0 0 2px}h2{font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;border-bottom:2px solid #111;padding-bottom:4px;margin:18px 0 8px}'
@@ -330,11 +388,12 @@ var Finance = {
       + '<h2>Key Numbers</h2>'
       + '<div class="summary">'
       + '<div class="card card-gold"><label>Total Sales</label><div class="val gold">'+Utils.cur(totalSales,cur)+'</div><div class="sub">'+sales.length+' invoices</div></div>'
-      + '<div class="card card-blue"><label>Cash Available</label><div class="val blue">'+Utils.cur(cashAvailable,cur)+'</div><div class="sub">Actual cash</div></div>'
+      + '<div class="card card-blue"><label>Cash Available</label><div class="val blue">'+Utils.cur(cash.balance,cur)+'</div><div class="sub">'+(cash.tracked?'Cash Accounts balance':'Estimate from records')+'</div></div>'
       + '<div class="card card-green"><label>Gross Profit</label><div class="val green">'+Utils.cur(grossProfit,cur)+'</div><div class="sub">After COGS</div></div>'
       + '<div class="card '+(netProfit>=0?'card-green':'card-er')+'"><label>Net Profit</label><div class="val '+(netProfit>=0?'green':'red')+'">'+Utils.cur(netProfit,cur)+'</div><div class="sub">After all expenses</div></div>'
       + '</div>'
       + '<h2>Profit &amp; Loss</h2>'
+      + (noCostPct>=5?'<p style="font-size:11px;color:#b45309;margin:4px 0">Note: '+noCostPct.toFixed(0)+'% of sales ('+Utils.cur(noCostRev,cur)+') have no cost price recorded, so cost of goods is understated and profit is overstated.</p>':'')
       + '<table><thead><tr><th>Description</th><th class="right">Amount</th></tr></thead><tbody>'
       + '<tr><td>Total Sales Revenue</td><td class="right bold green">'+Utils.cur(totalSales,cur)+'</td></tr>'
       + '<tr><td>Less: Cost of Goods Sold</td><td class="right red">('+Utils.cur(totalCOGS,cur)+')</td></tr>'
@@ -345,11 +404,13 @@ var Finance = {
       + '</tbody></table>'
       + '<h2>Cash Available</h2>'
       + '<table><thead><tr><th>Description</th><th class="right">Amount</th></tr></thead><tbody>'
-      + '<tr><td>Cash Sales Collected</td><td class="right green">'+Utils.cur(cashFromSales,cur)+'</td></tr>'
-      + (cashFromPart>0?'<tr><td>Partial Payments Collected</td><td class="right green">'+Utils.cur(cashFromPart,cur)+'</td></tr>':'')
-      + '<tr><td>Less: Expenses Paid</td><td class="right red">('+Utils.cur(manualExp,cur)+')</td></tr>'
-      + (salaryPaid>0?'<tr><td>Less: Salary Paid</td><td class="right red">('+Utils.cur(salaryPaid,cur)+')</td></tr>':'')
-      + '<tr class="total-row"><td class="bold">Cash Available</td><td class="right bold blue">'+Utils.cur(cashAvailable,cur)+'</td></tr>'
+      + '<tr><td>Paid at the time of sale</td><td class="right green">'+Utils.cur(cash.fromSales,cur)+'</td></tr>'
+      + (cash.collected>0?'<tr><td>Debt collections</td><td class="right green">'+Utils.cur(cash.collected,cur)+'</td></tr>':'')
+      + '<tr><td>Less: Expenses Paid</td><td class="right red">('+Utils.cur(cash.expenses,cur)+')</td></tr>'
+      + (cash.salary>0?'<tr><td>Less: Salary Paid</td><td class="right red">('+Utils.cur(cash.salary,cur)+')</td></tr>':'')
+      + (cash.supplier>0?'<tr><td>Less: Supplier Payments</td><td class="right red">('+Utils.cur(cash.supplier,cur)+')</td></tr>':'')
+      + (Math.abs(cash.other)>=0.01?'<tr><td>Opening balances, owner money &amp; adjustments</td><td class="right">'+Utils.cur(cash.other,cur)+'</td></tr>':'')
+      + '<tr class="total-row"><td class="bold">Cash Available</td><td class="right bold blue">'+Utils.cur(cash.balance,cur)+'</td></tr>'
       + '</tbody></table>'
       + '<div class="sig-line">'
       + '<div class="sig">Prepared by: _________________________&nbsp;&nbsp;Date: ___________</div>'
