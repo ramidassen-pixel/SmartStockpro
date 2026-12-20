@@ -987,6 +987,18 @@ var DB = {
     this._push('biz_closings', c.id, c);
     return c;
   },
+  // A day saved in Daily Closing (closed or approved) is locked until a manager reopens it.
+  // The database enforces the same lock (supabase/migrations/20261220110000_day_lock.sql).
+  dayLocked: function(date) {
+    var c = date ? this.getClosing(String(date).slice(0, 10)) : null;
+    return !!(c && !c.deleted && (c.status === 'closed' || c.status === 'approved'));
+  },
+  // Use as: if (!DB.needOpenDay(date)) return;  — tells the user when the day is locked
+  needOpenDay: function(date) {
+    if (!this.dayLocked(date)) return true;
+    try { Toast.show(Utils.date(String(date).slice(0, 10)) + ' is closed in Daily Closing. Ask a manager to reopen that day first.', 'err'); } catch(e) {}
+    return false;
+  },
   // Last closed or approved day before `date`
   closingBefore: function(date) {
     return this.getClosings().find(function(c){ return c.date < date && (c.status === 'closed' || c.status === 'approved'); }) || null;

@@ -231,6 +231,7 @@ var Cash = {
     if (v === '') { Toast.show('Enter the amount you counted', 'err'); return; }
     var diff = Math.round(((parseFloat(v) || 0) - (DB.cashBalances()[acc] || 0)) * 100) / 100;
     if (!diff) { Modal.close(); Toast.show('Matches — nothing to record ✓', 'ok'); return; }
+    if (!DB.needOpenDay(Utils.today())) return;
     DB.addCashEntry({ type: 'adjustment', account: acc, amount: diff, date: Utils.today(), note: Utils.val('cc-note') || (diff < 0 ? 'Short at count' : 'Over at count') });
     Modal.close(); Toast.show('Difference recorded ✓', 'ok'); Cash.render();
   },
@@ -268,12 +269,15 @@ var Cash = {
   },
 
   removeEntry: function(id) {
+    var ce = DB.getCashEntries().find(function(x){ return x.id === id; });
+    if (ce && !ce.closingId && !DB.needOpenDay(ce.date)) return;
     if (!confirm('Remove this entry? The balance will be worked out again without it.')) return;
     DB.deleteCashEntry(id);
     Toast.show('Removed', 'ok'); Cash.render();
   },
 
   _dateOk: function(date) {
+    if (!DB.needOpenDay(date)) return false;
     if (date < DB.cashStart()) { Toast.show('Date is before tracking started (' + Utils.date(DB.cashStart()) + ')', 'err'); return false; }
     return true;
   },
