@@ -7,6 +7,12 @@ var Router = {
 
   go: function(page){
     if (!PAGES.includes(page)) page = 'dashboard';
+    // Pages the owner has not given this team member (Team & Access → Access)
+    if (typeof Perms !== 'undefined' && !Perms.canPage(page)) {
+      try { Toast.show('You don’t have access to that page — ask the owner', 'err'); } catch(e) {}
+      if (this.current && this.current !== page && Perms.canPage(this.current)) return;
+      page = 'dashboard';
+    }
     this.current = page;
     // Hide all pages
     PAGES.forEach(function(p){

@@ -298,6 +298,8 @@ var Auth = {
         } catch(e) {}
 
         Auth.currentUser = user;
+        // Side menu was drawn before sign-in: redraw it with only the pages this person may open
+        try { if (typeof Sidebar !== 'undefined') { Sidebar.render(); Icons.hydrate(document.getElementById('sidebar')); } } catch(e) {}
         try { if (typeof Activity !== 'undefined') Activity.startSession(user); } catch(e) {}
         try { if (typeof Platform !== 'undefined') Platform.pingLogin(user, row.business_id); } catch(e) {}
 
@@ -679,10 +681,11 @@ var Auth = {
   /* ═══════════════════════════════════════════════════════
      APPROVAL WORKFLOW (called by UserMgmt) — updates platform_users
   ═══════════════════════════════════════════════════════ */
-  approveUser: function(userId, role) {
+  approveUser: function(userId, role, permissions) {
     var token = Auth._session && Auth._session.access_token;
     var data  = { status: 'active' };
     if (role) data.role = role;
+    if (permissions) data.permissions = permissions;
     fetch(SUPABASE_URL + '/rest/v1/platform_users?id=eq.' + encodeURIComponent(userId), {
       method: 'PATCH',
       headers: {

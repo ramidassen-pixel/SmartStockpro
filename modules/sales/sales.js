@@ -407,6 +407,7 @@ var Sales = {
 
   // ── NEW SALE FORM ──────────────────────────────────────────────────────────
   openNewSale: function(editSale) {
+    if (typeof Perms !== 'undefined' && !Perms.need(editSale ? 'edit_sales' : 'create_sales')) return;
     this.cart=[]; this.discount=0;
     this._editId = editSale ? editSale.id : null;
     this._editOrig = editSale ? JSON.parse(JSON.stringify(editSale)) : null;
