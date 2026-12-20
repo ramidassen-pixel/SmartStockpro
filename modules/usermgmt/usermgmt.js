@@ -69,6 +69,8 @@ var UserMgmt = {
       // for staff, and the full team for whoever the RLS allows.
       var users = allUsers.filter(function(u){ return u.business_id === current.currentBusinessId; });
       var pending = users.filter(function(u){ return u.status === 'pending'; });
+      UserMgmt._team = {};
+      users.forEach(function(u){ UserMgmt._team[u.id] = u; });
 
       var pendingHtml = '';
       if (pending.length && current.role === 'primary_admin') {
@@ -88,6 +90,7 @@ var UserMgmt = {
                 + '<div style="margin-top:10px;display:flex;gap:7px;align-items:center">'
                 + '<select id="apr-role-' + u.id + '" style="flex:1;background:var(--bg3);border:1px solid var(--bd2);border-radius:6px;padding:6px;font-size:12px;color:var(--t1)">' + roleOpts + '</select>'
                 + '<button class="btn-ok btn-sm" data-uid="' + u.id + '" onclick="UserMgmt.approveUser(this.dataset.uid)">✓ Approve</button>'
+                + '<button class="btn-ghost btn-sm" data-uid="' + u.id + '" onclick="UserMgmt.openAccess(this.dataset.uid, true)" title="Approve and choose exactly what they can do">🔐 Choose access</button>'
                 + '<button class="btn-danger btn-sm" data-uid="' + u.id + '" onclick="UserMgmt.rejectUser(this.dataset.uid)">✕ Reject</button>'
                 + '</div></div>';
             }).join('')
@@ -104,13 +107,14 @@ var UserMgmt = {
           + '<div class="list-icon" style="background:' + info.bg + ';font-size:20px">' + info.icon + '</div>'
           + '<div class="list-info">'
           + '<div class="list-name">' + Utils.esc(u.name || u.email) + (isSelf ? ' <span style="font-size:9px;background:var(--gb);color:var(--g);padding:2px 6px;border-radius:99px;font-weight:700">YOU</span>' : '') + '</div>'
-          + '<div class="list-meta">' + Utils.esc(u.email) + ' · ' + Perms.roleBadge(u.role) + '</div>'
+          + '<div class="list-meta">' + Utils.esc(u.email) + ' · ' + Perms.roleBadge(u.role)
+          + (u.permissions && Object.keys(u.permissions).length ? ' <span style="font-size:9px;color:var(--wa);font-weight:700">· CUSTOM ACCESS</span>' : '') + '</div>'
           + '<div class="list-meta" style="font-size:10px;color:var(--t3)">Last login: ' + lastLogin + ' · Sales: ' + (stats.totalSales||0) + '</div>'
           + '</div>'
           + '<div class="list-right">'
           + '<span style="padding:2px 8px;border-radius:99px;font-size:9px;font-weight:700;background:' + (u.status==='active'?'var(--okb)':'var(--erb)') + ';color:' + (u.status==='active'?'var(--ok)':'var(--er)') + '">' + (u.status||'active').toUpperCase() + '</span>'
           + '<div class="list-actions">'
-          + (!isSelf && Perms.can('manage_roles') && current.role === 'primary_admin' ? '<button class="btn-ghost btn-sm" onclick="UserMgmt.openPromote(\'' + u.id + '\')">⬆️ Role</button>' : '')
+          + (!isSelf && u.role !== 'primary_admin' && current.role === 'primary_admin' ? '<button class="btn-ghost btn-sm" data-uid="' + u.id + '" onclick="UserMgmt.openAccess(this.dataset.uid)">🔐 Access</button>' : '')
           + '</div></div></div>';
       }).join('');
 
@@ -268,38 +272,83 @@ var UserMgmt = {
     UserMgmt.render();
   },
 
-  openPromote: function(id) {
-    var users  = DB.get('users') || [];
-    var u      = users.find(function(x){ return x.id === id; });
-    if (!u) return;
-    var current = Auth.currentUser || {};
-    var roleOpts = Object.keys(ROLE_PRESETS).map(function(k){
-      return '<option value="' + k + '"' + (u.role===k?' selected':'') + '>' + ROLE_PRESETS[k].icon + ' ' + ROLE_PRESETS[k].label + '</option>';
+  /* ── ACCESS: the owner picks what one team member may do ─────────────
+     Saved to platform_users.role / .permissions. The database checks the same
+     list (public.my_perm), and the member's app reads it when it next loads. */
+  openAccess: function(userId, approving) {
+    var u = (UserMgmt._team || {})[userId];
+    if (!u) { Toast.show('Reload the team list and try again', 'err'); return; }
+    var role = (u.role && u.role !== 'primary_admin' && ROLE_PRESETS[u.role]) ? u.role : 'sales_employee';
+    if (approving) { var sel = Utils.get('apr-role-' + userId); if (sel && sel.value) role = sel.value; }
+    var roleOpts = Object.keys(ROLE_PRESETS).filter(function(k){ return k !== 'primary_admin'; }).map(function(k){
+      return '<option value="' + k + '"' + (k === role ? ' selected' : '') + '>' + ROLE_PRESETS[k].icon + ' ' + ROLE_PRESETS[k].label + '</option>';
+    }).join('');
+    var eff = Perms.effective(role, approving ? null : u.permissions);
+    var groups = PERM_GROUPS.map(function(g) {
+      return '<div style="margin-top:12px"><div style="font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:4px">' + g.label + '</div>'
+        + g.keys.map(function(k) {
+            return '<label style="display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid var(--bd);cursor:pointer">'
+              + '<input type="checkbox" class="acc-perm" data-k="' + k + '"' + (eff[k] ? ' checked' : '') + ' style="-webkit-appearance:checkbox;appearance:auto;width:18px;height:18px;flex-shrink:0;accent-color:var(--g)">'
+              + '<span style="font-size:13px;color:var(--t1)">' + PERMISSIONS[k] + '</span></label>';
+          }).join('')
+        + '</div>';
     }).join('');
     Modal.open({
-      title: 'Change Role', sub: Utils.esc(u.username) + ' · current: ' + Perms.getRoleInfo(u.role).label, barColor: 'var(--wa)',
-      body: '<div class="fg"><label class="fl">New Role</label><select class="fi" id="pr-role">' + roleOpts + '</select></div>'
-          + '<div style="background:var(--wab);border:1px solid var(--wabd);border-radius:var(--r10);padding:12px;font-size:12px;color:var(--wa);margin-top:8px">'
-          + '⚠️ Role changes are permanently logged in the audit trail.</div>',
+      title: (approving ? 'Approve · ' : 'Access · ') + Utils.esc(u.name || u.email),
+      sub: 'Choose what this person can do. Unticked pages are hidden from them.',
+      barColor: 'var(--g)',
+      body: '<div class="fg"><label class="fl">Start from a role</label>'
+          + '<select class="fi" id="acc-role" onchange="UserMgmt._accFillRole(this.value)">' + roleOpts + '</select>'
+          + '<div style="font-size:10px;color:var(--t3);margin-top:4px">Picking a role ticks its usual permissions — then adjust any box.</div></div>'
+          + groups,
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
-            + '<button class="btn-primary" style="flex:1" onclick="UserMgmt.saveRole(\'' + id + '\')">✓ Change Role</button>',
+            + '<button class="btn-primary" style="flex:1" data-uid="' + u.id + '" data-approve="' + (approving ? '1' : '') + '" onclick="UserMgmt.saveAccess(this.dataset.uid, !!this.dataset.approve)">' + (approving ? '✓ Approve with this access' : '💾 Save access') + '</button>',
     });
   },
 
-  saveRole: function(id) {
-    var users   = DB.get('users') || [];
-    var idx     = users.findIndex(function(x){ return x.id === id; });
-    if (idx < 0) return;
-    var newRole = (Utils.get('pr-role')||{value:''}).value;
-    var oldRole = users[idx].role;
-    if (!newRole || newRole === oldRole) { Modal.close(); return; }
-    users[idx].role = newRole;
-    DB.set('users', users);
-    AuditLog.record('ROLE_CHANGE', 'Changed ' + users[idx].username + ' from ' + oldRole + ' to ' + newRole);
-    Toast.show('Role updated to ' + Perms.getRoleInfo(newRole).label + ' ✓', 'ok');
-    Modal.close();
-    UserMgmt.render();
+  _accFillRole: function(role) {
+    var eff = Perms.effective(role, null);
+    document.querySelectorAll('.acc-perm').forEach(function(cb){ cb.checked = !!eff[cb.dataset.k]; });
   },
+
+  saveAccess: function(userId, approving) {
+    var u = (UserMgmt._team || {})[userId];
+    if (!u) return;
+    var role = (Utils.get('acc-role') || {}).value || 'sales_employee';
+    var preset = Perms.effective(role, null);
+    // Store only the boxes that differ from the role, so it stays readable
+    var perms = {};
+    document.querySelectorAll('.acc-perm').forEach(function(cb){
+      if (cb.checked !== preset[cb.dataset.k]) perms[cb.dataset.k] = cb.checked;
+    });
+    if (approving) {
+      Auth.approveUser(userId, role, perms);
+      Modal.close();
+      setTimeout(function(){ UserMgmt._renderTab(); }, 800);
+      return;
+    }
+    var token = Auth._session && Auth._session.access_token;
+    fetch(SUPABASE_URL + '/rest/v1/platform_users?id=eq.' + encodeURIComponent(userId), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'apikey': SUPABASE_ANON,
+                 'Authorization': 'Bearer ' + (token || SUPABASE_ANON), 'Prefer': 'return=representation' },
+      body: JSON.stringify({ role: role, permissions: perms }),
+    })
+    .then(function(r){ return r.json().then(function(b){ return { ok: r.ok, body: b }; }); })
+    .then(function(res) {
+      if (!res.ok || !Array.isArray(res.body) || !res.body[0]) {
+        Toast.show('Could not save access' + (res.body && res.body.message ? ' — ' + res.body.message : ''), 'err'); return;
+      }
+      AuditLog.record('ACCESS_CHANGE', 'Set access for ' + (u.name || u.email) + ': ' + role
+        + (Object.keys(perms).length ? ' with changes ' + JSON.stringify(perms) : ''));
+      Toast.show('Access saved ✓ — applies next time they open the app', 'ok');
+      Modal.close();
+      UserMgmt._renderTab();
+    })
+    .catch(function(){ Toast.show('Could not save access — check connection', 'err'); });
+  },
+
+  openPromote: function(id) { UserMgmt.openAccess(id); },
 
   /* ── BUSINESSES TAB ─────────────────────────────────────── */
   _renderBusinesses: function(el) {
@@ -582,7 +631,7 @@ var UserMgmt = {
     var perms = (existing && existing.permissions) || {};
     var permsHtml = Object.keys(PERMISSIONS).map(function(k) {
       return '<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd)">'
-        + '<input type="checkbox" id="cr-' + k + '"' + (perms[k] ? ' checked' : '') + ' style="width:18px;height:18px;cursor:pointer">'
+        + '<input type="checkbox" id="cr-' + k + '"' + (perms[k] ? ' checked' : '') + ' style="-webkit-appearance:checkbox;appearance:auto;width:18px;height:18px;flex-shrink:0;cursor:pointer;accent-color:var(--g)">'
         + '<label for="cr-' + k + '" style="font-size:13px;color:var(--t1);cursor:pointer;flex:1">' + PERMISSIONS[k] + '</label>'
         + '</div>';
     }).join('');

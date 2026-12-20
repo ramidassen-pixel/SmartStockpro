@@ -40,6 +40,36 @@ var PERMISSIONS = {
   transfer_ownership:  'Transfer Ownership',
 };
 
+// How the permissions are grouped on the owner's "Access" screen (Team & Access).
+// manage_businesses and transfer_ownership stay with the owner and are not offered.
+var PERM_GROUPS = [
+  { label: 'Sales',               keys: ['create_sales','edit_sales','delete_sales','create_quotations','manage_customers'] },
+  { label: 'Products & stock',    keys: ['create_products','edit_products','delete_products','manage_inventory'] },
+  { label: 'Suppliers & buying',  keys: ['manage_suppliers','manage_purchases'] },
+  { label: 'Money',               keys: ['view_financial','view_reports','export_reports','manage_expenses','manage_payroll','approve_transactions'] },
+  { label: 'System',              keys: ['access_ai','access_settings','backup_database','view_audit_logs','manage_users','manage_branches'] },
+];
+
+// Which pages a team member may open. A page listed here needs ANY ONE of its
+// permissions; pages not listed (dashboard, sales, products, closing, settings,
+// support, more) are open to everyone signed in.
+var PAGE_ACCESS = {
+  customers:  ['manage_customers','create_sales','edit_sales'],
+  stock:      ['manage_inventory','create_products','edit_products','view_reports'],
+  locations:  ['manage_inventory','edit_products'],
+  quotations: ['create_quotations'],
+  suppliers:  ['manage_suppliers','manage_purchases'],
+  supply:     ['manage_purchases','manage_suppliers','manage_inventory'],
+  expenses:   ['manage_expenses'],
+  salary:     ['manage_payroll'],
+  finance:    ['view_financial'],
+  cash:       ['view_financial','manage_expenses'],
+  reports:    ['view_reports','view_financial'],
+  ai:         ['access_ai'],
+  usermgmt:   ['manage_users','manage_roles','view_audit_logs'],
+  billing:    ['manage_businesses'],
+};
+
 /* ═══════════════════════════════════════════════════════════
    ROLE DEFINITIONS
 ═══════════════════════════════════════════════════════════ */
@@ -137,6 +167,23 @@ var Perms = {
     if (Perms.can(permKey)) return true;
     try { Toast.show('You don’t have permission to ' + (PERMISSIONS[permKey] || permKey).toLowerCase() + ' — ask the owner', 'err'); } catch(e) {}
     return false;
+  },
+
+  // May the current user open this page? (see PAGE_ACCESS)
+  canPage: function(page) {
+    var needs = PAGE_ACCESS[page];
+    if (!needs || !Auth.currentUser) return true;
+    return needs.some(function(k){ return Perms.can(k); });
+  },
+
+  // The full yes/no list a person ends up with: their own choices over their role's defaults
+  effective: function(role, overrides) {
+    var preset = (ROLE_PRESETS[role] || {}).permissions || {};
+    var out = {};
+    Object.keys(PERMISSIONS).forEach(function(k) {
+      out[k] = (overrides && overrides[k] !== undefined) ? !!overrides[k] : !!preset[k];
+    });
+    return out;
   },
 
   // Get role display info

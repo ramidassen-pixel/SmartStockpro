@@ -43,10 +43,13 @@ var Sidebar = {
     this.groups.forEach(function(g) {
       html += '<div class="sb-group">' + g.label + '</div>';
       g.items.forEach(function(it) {
+        if (typeof Perms !== 'undefined' && !Perms.canPage(it[0])) return;
         html += '<a class="sb-item" id="sn-' + it[0] + '" href="#" role="button" onclick="Router.go(\'' + it[0] + '\');return false">'
           + Icons.svg(it[1], 19) + '<span>' + it[2] + '</span></a>';
       });
     });
+    // drop group headings left with no pages
+    html = html.replace(/<div class="sb-group">[^<]*<\/div>(?=<div class="sb-group">|$)/g, '');
     html += '</nav><div class="sb-foot">';
     if (typeof Install !== 'undefined' && !Install.isInstalled()) {
       html += '<a class="sb-item" href="#" role="button" onclick="Install.install();return false">' + Icons.svg('device-desktop', 19) + '<span>Install desktop app</span></a>';

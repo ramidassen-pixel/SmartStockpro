@@ -18,8 +18,8 @@ var MorePage = {
           { icon:'file-text', label:'Quotations',         desc:'Create & manage client quotations', bg:'var(--inb)', action:"Router.go('quotations')", badge:'NEW' },
           { icon:'building-store', label:'Stock Locations', desc:'Store, warehouses & transfers', bg:'var(--inb)', action:"Router.go('locations')", badge:'NEW' },
           { icon:'history', label:'Stock History',   desc:'Stock in/out & adjustments',         bg:'var(--inb)', action:"Router.go('stock')",          badge:'' },
-          { icon:'alert-triangle', label:'Debt Report',    desc:'Customer outstanding balances',       bg:'var(--erb)', action:'Customers.debtReport()',      badge:'' },
-          { icon:'database', label:'Data Backup',    desc:'Download & restore your data',        bg:'var(--okb)', action:'Backup._openBackupModal()',    badge:'SAFE' },
+          { icon:'alert-triangle', label:'Debt Report',    desc:'Customer outstanding balances',       bg:'var(--erb)', action:'Customers.debtReport()',      badge:'', perm:['manage_customers','view_financial'] },
+          { icon:'database', label:'Data Backup',    desc:'Download & restore your data',        bg:'var(--okb)', action:'Backup._openBackupModal()',    badge:'SAFE', perm:['backup_database'] },
           { icon:'help', label:'Support Center',          desc:'Help, feedback & issue tickets',    bg:'var(--inb)', action:"Router.go('support')",   badge:'NEW' },
           { icon:'user-cog', label:'Team & Access',         desc:'Users, roles & permissions',       bg:'var(--gb)',  action:"Router.go('usermgmt')",  badge:'NEW' },
           { icon:'robot', label:'AI Assistant',        desc:'Ask Claude about your business',   bg:'var(--gb)',  action:"Router.go('ai')" },
@@ -37,7 +37,7 @@ var MorePage = {
           { icon:'report-analytics', label:'Reports',            desc:'Financial performance reports',    bg:'var(--wab)', action:"Router.go('reports')" },
           { icon:'lock', label:'Daily Closing',        desc:'End of day cash count & summary',   bg:'var(--gb)',  action:"Router.go('closing')", badge:'NEW' },
           { icon:'calendar', label:'Daily Report',       desc:"Print today's daily report",       bg:'var(--gb)',  action:"Reports.switchToDaily ? Reports.switchToDaily() : null; Router.go('reports')" },
-          { icon:'calendar-stats', label:'Expense Allocations',desc:'Set up recurring cost allocations',bg:'rgba(245,158,11,.12)', action:"Allocations.render ? Allocations.render() : null" },
+          { icon:'calendar-stats', label:'Expense Allocations',desc:'Set up recurring cost allocations',bg:'rgba(245,158,11,.12)', action:"Allocations.render ? Allocations.render() : null", perm:['manage_expenses'] },
         ]
       },
       {
@@ -49,7 +49,7 @@ var MorePage = {
         ).concat([
           { icon:'settings', label:'Settings',           desc:'App configuration & profile',      bg:'var(--gb)',  action:"Router.go('settings')" },
           { icon:'bell', label:'Notifications',      desc:'Stock & salary alerts',            bg:'var(--erb)', action:"Notifs.check();UI.toggleNotifPanel()" },
-          { icon:'download', label:'Export Data',        desc:'Download backup as JSON',          bg:'var(--okb)', action:"Settings.exportData()" },
+          { icon:'download', label:'Export Data',        desc:'Download backup as JSON',          bg:'var(--okb)', action:"Settings.exportData()", perm:['backup_database','export_reports'] },
           { icon:'moon', label:'Toggle Theme',       desc:'Switch dark / light mode',         bg:'var(--bg3)', action:"Settings.toggleTheme()" },
           { icon:'logout', label:'Sign Out',           desc:'Log out of this account',          bg:'var(--erb)', action:"Auth.logout()", danger:true },
         ])
@@ -57,6 +57,16 @@ var MorePage = {
     ];
 
     var html = '<div class="page-header"><div><div class="page-title">More</div><div class="page-sub">Features & settings</div></div></div>';
+    // Hide pages the owner has not given this team member
+    sections.forEach(function(section) {
+      section.items = section.items.filter(function(item) {
+        if (typeof Perms === 'undefined' || !Auth.currentUser) return true;
+        if (item.perm && !item.perm.some(function(k){ return Perms.can(k); })) return false;
+        var m = /Router\.go\('([a-z]+)'\)/.exec(item.action || '');
+        return !m || Perms.canPage(m[1]);
+      });
+    });
+    sections = sections.filter(function(s){ return s.items.length; });
     sections.forEach(function(section) {
       html += '<div class="sec"><div class="sec-title">'+section.label+'</div><div class="card">';
       section.items.forEach(function(item) {
