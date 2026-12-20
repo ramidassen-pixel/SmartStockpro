@@ -1,6 +1,7 @@
 /* === products.js === */
 var Products = {
   filter: 'All', search: '', editId: null, catFilter: 'All',
+  _sel: null,   // Set of product ids while choosing products to clear their quantity
 
   render() {
     const pg = Utils.get('pg-products');
@@ -17,6 +18,7 @@ var Products = {
         <div class="page-actions">
           <button class="btn-ghost btn-sm" onclick="Products.openScanner()" title="Scan barcode">📷</button>
           ${this._can('manage_inventory') ? `<button class="btn-ghost btn-sm" onclick="Products.openCount()" title="Count stock">📋 Count</button>` : ''}
+          ${this._can('manage_inventory') ? `<button class="btn-ghost btn-sm" onclick="Products.toggleSelect()" title="Choose products to clear their quantity">${this._sel ? '✕ Done' : '☑ Select'}</button>` : ''}
           ${this._can('create_products') ? `<button class="btn-primary btn-sm" onclick="Products.openAddModal()">+ Add</button>` : ''}
         </div>
       </div>
@@ -32,6 +34,7 @@ var Products = {
         <div class="chip" style="background:var(--bg3);color:var(--t3)" onclick="Products.manageCategories()">⚙️ Manage</div>
       </div>
       <div id="prod-value"></div>
+      <div id="prod-selbar"></div>
       <div id="prod-list" class="sec"></div>`;
     this._renderList();
   },
@@ -66,7 +69,9 @@ var Products = {
     });
     const el = Utils.get('prod-list');
     if (!el) return;
+    this._shown = all.map(p => p.id);
     this._renderValue(all, cur);
+    this._renderSelBar();
     if (!all.length) {
       el.innerHTML = '<div class="empty"><div class="empty-icon">📦</div><div class="empty-title">No products found</div><div class="empty-sub">Try a different filter or add a product</div></div>';
       return;
@@ -79,7 +84,9 @@ var Products = {
       const thumb = p.photo
         ? `<img src="${p.photo}" style="width:100%;height:100%;object-fit:cover;border-radius:var(--r10)">`
         : (p.emoji||this._catIcon(p.category));
-      return `<div class="list-item" ${canEdit ? `onclick="Products.openEditModal('${p.id}')"` : ''}>
+      const sel = this._sel, on = sel && sel.has(p.id);
+      return `<div class="list-item" ${sel ? `role="checkbox" aria-checked="${on}" onclick="Products.toggleOne('${p.id}')" style="cursor:pointer;${on ? 'box-shadow:inset 3px 0 0 var(--g);background:var(--gb)' : ''}"` : canEdit ? `onclick="Products.openEditModal('${p.id}')"` : ''}>
+        ${sel ? `<span style="width:22px;height:22px;flex-shrink:0;margin-right:4px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;border:2px solid ${on ? 'var(--g)' : 'var(--t3)'};background:${on ? 'var(--g)' : 'transparent'};color:#111">${on ? '✓' : ''}</span>` : ''}
         <div class="list-icon" style="background:var(--goldbg);font-size:20px;overflow:hidden;padding:0">${thumb}</div>
         <div class="list-info">
           <div class="list-name">${Utils.esc(p.name)}</div>
@@ -92,13 +99,76 @@ var Products = {
           ${lrdLine}
           ${canMoney ? `<div style="font-size:10px;color:var(--ok);margin-top:2px">${margin}% margin</div>` : ''}
           <div style="margin-top:3px">${Utils.statusBadge(st)}</div>
-          <div class="list-actions">
+          <div class="list-actions" ${sel ? 'style="display:none"' : ''}>
             ${canMoney && (p.priceLog||[]).length ? `<button class="btn-ghost btn-sm btn-icon" title="Price history" onclick="event.stopPropagation();Products.openPriceHistory('${p.id}')">🕘</button>` : ''}
             ${canEdit ? `<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Products.openEditModal('${p.id}')">✏️</button>` : ''}
             ${canDel ? `<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Products.del('${p.id}','${Utils.esc(p.name)}')">🗑</button>` : ''}
           </div>
         </div>
       </div>`;}).join('')}</div>`;
+  },
+
+  // ── CLEAR QUANTITIES (several products at once) ───────────────────────
+  // Choose products, then set their quantity to 0 at every location.
+  // The products themselves, their prices and their sales history stay.
+  toggleSelect() {
+    if (!this._sel && !this._need('manage_inventory')) return;
+    this._sel = this._sel ? null : new Set();
+    this.render();
+  },
+
+  toggleOne(id) {
+    if (!this._sel) return;
+    this._sel.has(id) ? this._sel.delete(id) : this._sel.add(id);
+    this._renderList();
+  },
+
+  _selectShown(on) {
+    if (!this._sel) return;
+    (this._shown || []).forEach(id => on ? this._sel.add(id) : this._sel.delete(id));
+    this._renderList();
+  },
+
+  _selProducts() {
+    const ids = this._sel || new Set();
+    return DB.getProducts().filter(p => ids.has(p.id));
+  },
+
+  _renderSelBar() {
+    const bar = Utils.get('prod-selbar'); if (!bar) return;
+    if (!this._sel) { bar.innerHTML = ''; return; }
+    const chosen = this._selProducts(), n = chosen.length;
+    const units = chosen.reduce((a, p) => a + Math.max(0, parseFloat(p.qty) || 0), 0);
+    const shown = this._shown || [], allOn = shown.length && shown.every(id => this._sel.has(id));
+    bar.innerHTML = `<div class="card" style="position:sticky;top:0;z-index:5;padding:10px 12px;margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;border:1px solid var(--g)">
+      <div style="flex:1;min-width:140px;font-size:13px"><b>${n}</b> selected${n ? ` · ${Utils.num(units)} in stock` : ' — tap products to choose them'}</div>
+      <button class="btn-ghost btn-sm" onclick="Products._selectShown(${allOn ? 'false' : 'true'})">${allOn ? 'Unselect all' : 'Select all shown'}</button>
+      <button class="btn-danger btn-sm" ${n ? '' : 'disabled style="opacity:.5"'} onclick="Products.clearSelectedQty()">🧹 Clear quantity</button>
+    </div>`;
+  },
+
+  clearSelectedQty() {
+    if (!this._need('manage_inventory')) return;
+    const chosen = this._selProducts();
+    if (!chosen.length) { Toast.show('Choose at least one product', 'warn'); return; }
+    const withStock = chosen.filter(p => DB.getLocations().some(l => DB.stockAt(p, l.id) !== 0));
+    const units = chosen.reduce((a, p) => a + Math.max(0, parseFloat(p.qty) || 0), 0);
+    if (!withStock.length) { Toast.show('These products already have no stock', 'warn'); return; }
+    const names = withStock.slice(0, 5).map(p => '• ' + p.name).join('\n') + (withStock.length > 5 ? '\n… and ' + (withStock.length - 5) + ' more' : '');
+    if (!confirm('Set the quantity to 0 for ' + withStock.length + ' product' + (withStock.length > 1 ? 's' : '') + ' (' + Utils.num(units) + ' in stock now)?\n\n'
+      + names + '\n\nThe products, prices and sales stay. Only the quantity is cleared.')) return;
+    withStock.forEach(p => {
+      // every location, so nothing is left in a warehouse
+      DB.getLocations().forEach(l => {
+        const have = DB.stockAt(DB.getProducts().find(x => x.id === p.id), l.id);
+        if (have) DB.changeStock(p.id, l.id, -have, { type: 'adjustment', refType: 'manual', note: 'Quantity cleared' });
+      });
+    });
+    Toast.show('Quantity cleared ✓ — ' + withStock.length + ' product' + (withStock.length > 1 ? 's' : '') + ' now at 0', 'ok');
+    this._sel = null;
+    this.render();
+    if (typeof Stock !== 'undefined') Stock.render();
+    if (typeof Notifs !== 'undefined') Notifs.check();
   },
 
   // ── STOCK VALUE (for the products listed, so it follows the filters) ─────
