@@ -96,6 +96,7 @@ var DB = {
     ['biz_cash_entries','cashEntries'],
     ['biz_shipments','shipments'],
     ['biz_closings','closings'],
+    ['biz_shortages','shortages'],
   ],
 
   // ── Access token: refresh before it expires (Supabase tokens last ~1h) ───
@@ -482,7 +483,7 @@ var DB = {
       users: [], products: [], sales: [], customers: [], suppliers: [],
       expenses: [], employees: [], payroll: [], notifications: [],
       payments: [], allocations: [], purchaseOrders: [], grns: [],
-      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [], shipments: [], closings: [],
+      supplierBills: [], quotations: [], employeeLoans: [], stockMovements: [], cashEntries: [], shipments: [], closings: [], shortages: [],
       monthlyStatements: [], businesses: [], branches: [], customRoles: [],
       auditLogs: [], activityLogs: [],
     };
@@ -495,7 +496,7 @@ var DB = {
     ['users','products','sales','customers','suppliers','expenses','employees','payroll',
      'notifications','payments','allocations','purchaseOrders','grns','supplierBills',
      'quotations','employeeLoans','businesses','branches','customRoles','auditLogs','activityLogs',
-     'stockMovements','monthlyStatements','cashEntries','shipments','closings']
+     'stockMovements','monthlyStatements','cashEntries','shipments','closings','shortages']
       .forEach(function(k){ if (!Array.isArray(d[k])) d[k] = []; });
     if (!d.settings) d.settings = this._default().settings;
     return this._data;
@@ -972,6 +973,22 @@ var DB = {
   drawerAccount: function() {
     var a = this.getCashAccounts().find(function(x){ return x.type === 'cash'; });
     return a ? a.id : null;
+  },
+
+  // ── Shortage list: customers waiting for goods that were out of stock ──
+  getShortages: function() { return this.get('shortages') || []; },
+  addShortage: function(s) {
+    s.id = s.id || Utils.uid('SH');
+    var arr = this.get('shortages') || []; arr.unshift(s); this.set('shortages', arr);
+    this._push('biz_shortages', s.id, s);
+    return s;
+  },
+  updateShortage: function(id, upd) {
+    var arr = this.get('shortages') || [], i = arr.findIndex(function(x){ return x.id === id; });
+    if (i < 0) return null;
+    arr[i] = Object.assign({}, arr[i], upd); this.set('shortages', arr);
+    this._push('biz_shortages', id, arr[i]);
+    return arr[i];
   },
 
   // ── Daily closings (modules/closing/closing.js) ──────────────────────────

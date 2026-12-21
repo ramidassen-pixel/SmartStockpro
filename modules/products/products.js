@@ -16,6 +16,7 @@ var Products = {
         <div><div class="page-title">Products</div>
           <div class="page-sub">${active.length} products · ${low} low · ${out} out</div></div>
         <div class="page-actions">
+          ${(() => { const n = typeof Shortages !== 'undefined' ? Shortages.waiting().length : 0; return n ? `<button class="btn-ghost btn-sm" onclick="Shortages.open('waiting')" title="Customers waiting for goods" style="color:var(--wa);border-color:var(--wa)">⏳ ${n}</button>` : ''; })()}
           <button class="btn-ghost btn-sm" onclick="Products.openScanner()" title="Scan barcode">📷</button>
           ${this._can('manage_inventory') ? `<button class="btn-ghost btn-sm" onclick="Products.openCount()" title="Count stock">📋 Count</button>` : ''}
           ${this._can('manage_inventory') ? `<button class="btn-ghost btn-sm" onclick="Products.toggleSelect()" title="Choose products to clear their quantity">${this._sel ? '✕ Done' : '☑ Select'}</button>` : ''}
@@ -89,7 +90,7 @@ var Products = {
         ${sel ? `<span style="width:22px;height:22px;flex-shrink:0;margin-right:4px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;border:2px solid ${on ? 'var(--g)' : 'var(--t3)'};background:${on ? 'var(--g)' : 'transparent'};color:#111">${on ? '✓' : ''}</span>` : ''}
         <div class="list-icon" style="background:var(--goldbg);font-size:20px;overflow:hidden;padding:0">${thumb}</div>
         <div class="list-info">
-          <div class="list-name">${Utils.esc(p.name)}</div>
+          <div class="list-name">${Utils.esc(p.name)}${(() => { const w = typeof Shortages !== 'undefined' ? Shortages.forProduct(p.id) : []; if (!w.length) return ''; const q = w.reduce((a, s) => a + (parseFloat(s.qty) || 0), 0); return ` <span class="badge badge-warn" title="Customers waiting for this product" onclick="event.stopPropagation();Shortages.open('waiting')" style="cursor:pointer">⏳ ${Utils.num(q)} owed to ${w.length === 1 ? Utils.esc(w[0].customerName) : w.length + ' customers'}</span>`; })()}</div>
           <div class="list-meta"><span class="badge badge-gold">${Utils.esc(p.category||'—')}</span> · SKU: ${Utils.esc(p.sku||'—')}</div>
           ${DB.hasLocations() ? `<div style="font-size:10.5px;color:var(--t3);margin-top:3px">📍 ${Locations.breakdown(p)}</div>` : ''}
           <div style="margin-top:5px"><div class="progress"><div class="progress-fill" style="width:${Math.min(100,Math.max(3,Utils.pct(p.qty,(p.lowLevel||5)*4)))}%;background:${p.qty===0?'var(--er)':p.qty<=(p.lowLevel||5)?'var(--wa)':'var(--ok)'}"></div></div></div>

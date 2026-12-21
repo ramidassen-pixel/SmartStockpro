@@ -446,6 +446,7 @@ var Sales = {
         + 'z-index:200;max-height:200px;overflow-y:auto;display:none;box-shadow:var(--sh2)"></div>'
         + '</div>'
         + '<div id="s-cust-tag" style="display:none;font-size:11px;color:var(--ok);font-weight:600;margin-top:5px"></div>'
+        + '<div id="s-cust-short"></div>'
         + '</div>'
 
         + '<div class="fg" style="margin:0"><label class="fl">Customer Phone</label>'
@@ -598,8 +599,7 @@ var Sales = {
     }
     var items = this._formItems();
     if (items.some(function(it){ return !(it.qty > 0); })) { Toast.show('Quantity must be more than 0', 'err'); return; }
-    var short = this._shortage(items);
-    if (short) { Toast.show(short, 'err'); return; }
+    if (!Sales._shortBlock(items)) return;
 
     var custName = (Utils.val('s-cust-name')||'').trim() || 'Walk-in Customer';
     var custId   = Utils.val('s-cust-id') || null;
@@ -630,6 +630,7 @@ var Sales = {
       var nc = DB.findOrCreateCustomer(custName, custPhone);
       if (nc) finalCustId = nc.id;
     }
+    Sales._linkShortages(finalCustId, custName);
     if (finalCustId && custPhone) {
       var exc = DB.getCustomers().find(function(c){ return c.id===finalCustId; });
       if (exc && (exc.phone||'') !== custPhone) DB.updateCustomer(finalCustId, { phone: custPhone });
@@ -700,6 +701,7 @@ var Sales = {
     // Typing changes the customer, so drop any previously selected record
     var idEl = Utils.get('s-cust-id'); if (idEl) idEl.value = '';
     var tag = Utils.get('s-cust-tag'); if (tag) tag.style.display = 'none';
+    Sales._custShortNote();
     var q = (val||'').toLowerCase().trim();
     if (!q) { sugg.style.display='none'; if(info) info.style.display='none'; return; }
     var custs = DB.getCustomers();
@@ -735,6 +737,7 @@ var Sales = {
     var phEl   = Utils.get('s-cust-phone'); if (phEl) phEl.value = '';
     var sugg   = Utils.get('s-cust-suggestions'); if (sugg) sugg.style.display = 'none';
     var tag    = Utils.get('s-cust-tag');  if (tag)    tag.style.display  = 'none';
+    Sales._custShortNote();
   },
 
 
@@ -756,6 +759,7 @@ var Sales = {
     if (idEl)   idEl.value   = c_id   || '';
     var phEl = Utils.get('s-cust-phone'); if (phEl) phEl.value = c_phone || '';
     if (sugg)   sugg.style.display = 'none';
+    Sales._custShortNote();
     var tag=Utils.get('s-cust-tag');
     if (!tag) return;
     // Show customer info panel
@@ -904,8 +908,69 @@ var Sales = {
       + DB.getLocations().map(function(l){
           return '<option value="'+Utils.esc(l.id)+'"'+(l.id===sel?' selected':'')+'>'+Utils.esc(l.name)+' ('+Utils.num(Sales._canUse(item.id, l.id))+' available)</option>';
         }).join('')
-      + '</select></div>'
-      + (short ? '<div style="font-size:11px;color:var(--er);font-weight:600;margin:-4px 0 10px">Only '+Utils.num(Math.max(0,have))+' available in '+Utils.esc(DB.locationName(sel))+'</div>' : '');
+      + '</select></div>';
+  },
+
+  // ── SHORTAGE ALARM ──────────────────────────────────────────────────────────
+  // A cart line asks for more than its location has: show what's missing and the
+  // two ways out — take it from another location, or put it on the customer's
+  // shortage list and wait for the supplier.
+  _lineShort: function(item) {
+    if (!item || !item.id) return 0;
+    var have = Math.max(0, Sales._canUse(item.id, Sales._itemLoc(item)));
+    return Math.max(0, (parseInt(item.qty)||0) - have);
+  },
+  _shortHtml: function(item, i) {
+    var miss = Sales._lineShort(item); if (!miss) return '';
+    var sel = Sales._itemLoc(item), have = Math.max(0, Sales._canUse(item.id, sel));
+    var unit = Utils.esc(item.unit || '');
+    var others = DB.hasLocations() ? DB.getLocations().filter(function(l){ return l.id !== sel && Sales._canUse(item.id, l.id) > 0; }) : [];
+    var btn = 'style="padding:7px 10px;font-size:12px;font-weight:700;border-radius:8px;cursor:pointer;';
+    return '<div role="alert" style="background:var(--erb);border:1.5px solid var(--er);border-radius:var(--r8);padding:10px 11px;margin:0 0 10px">'
+      + '<div style="font-size:12.5px;font-weight:800;color:var(--er)">⚠️ Shortage: '+Utils.num(miss)+' '+unit+' missing</div>'
+      + '<div style="font-size:11.5px;color:var(--t2);margin:3px 0 8px">Only '+Utils.num(have)+' '+unit+' in '+Utils.esc(DB.locationName(sel))+'. What should we do?</div>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:6px">'
+      + others.map(function(l){
+          return '<button type="button" onclick="Sales.setItemLoc('+i+',\''+Utils.esc(l.id)+'\')" '+btn+'background:var(--bg3);border:1px solid var(--bd2);color:var(--t1)">📦 Take from '+Utils.esc(l.name)+' ('+Utils.num(Sales._canUse(item.id, l.id))+')</button>';
+        }).join('')
+      + '<button type="button" onclick="Sales.toShortage('+i+')" '+btn+'background:var(--wab);border:1px solid var(--wa);color:var(--wa)">🚚 Wait for supplier — add to shortage list</button>'
+      + '</div></div>';
+  },
+  // Put what's missing of line i on the shortage list for the chosen customer;
+  // what is in stock stays on the invoice
+  toShortage: function(i) {
+    var item = this.cart[i]; if (!item) return;
+    var name = (Utils.val('s-cust-name')||'').trim();
+    if (!name || /^walk-?in/i.test(name)) {
+      Toast.show('Choose the customer first, so we know who is waiting for it', 'err');
+      var n = Utils.get('s-cust-name'); if (n) n.focus();
+      return;
+    }
+    var miss = Sales._lineShort(item); if (!miss) return;
+    Shortages.add({ customerId: Utils.val('s-cust-id') || null, customerName: name, customerPhone: (Utils.val('s-cust-phone')||'').trim(),
+      productId: item.id, productName: item.name, unit: item.unit, qty: miss, price: item.price });
+    var keep = (parseInt(item.qty)||0) - miss;
+    if (keep > 0) item.qty = keep; else this.cart.splice(i, 1);
+    this.renderCart();
+    this._custShortNote();
+    Toast.show(Utils.num(miss) + ' ' + (item.unit||'') + ' ' + item.name + ' added to the shortage list for ' + name + (keep > 0 ? ' · ' + Utils.num(keep) + ' stay on this invoice' : ''), 'ok');
+  },
+  // Entries put on the list before the customer had a record: tie them to it now
+  _linkShortages: function(custId, name) {
+    if (!custId || typeof Shortages === 'undefined') return;
+    Shortages.forCustomer(null, name).forEach(function(s){ if (!s.customerId) DB.updateShortage(s.id, { customerId: custId }); });
+  },
+  // Under the customer name: what this customer is already waiting for
+  _custShortNote: function() {
+    var box = Utils.get('s-cust-short'); if (!box || typeof Shortages === 'undefined') return;
+    var name = (Utils.val('s-cust-name')||'').trim();
+    var list = /^walk-?in/i.test(name) ? [] : Shortages.forCustomer(Utils.val('s-cust-id'), name);
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div onclick="Shortages.open(\'waiting\')" style="cursor:pointer;background:var(--wab);border:1px solid var(--wa);border-radius:var(--r8);padding:8px 10px;margin-top:6px;font-size:11.5px">'
+      + '<b style="color:var(--wa)">⏳ On the shortage list for this customer:</b> '
+      + list.map(function(s){ var ok = Shortages._stock(s.productId) >= (parseFloat(s.qty)||0);
+          return Utils.esc(Utils.num(s.qty)+' '+(s.unit||'')+' '+s.productName) + (ok ? ' <b style="color:var(--ok)">(in stock now)</b>' : ''); }).join(' · ')
+      + '</div>';
   },
 
   addToCartById: function(id) {
@@ -918,7 +983,11 @@ var Sales = {
     else { this.cart.push({ id:p.id, name:p.name, qty:1, price:p.price, cost:p.cost||0, unit:p.unit||'Pcs', discount:0, loc:loc }); }
     this.renderCart();
     this.updateTotals();
-    Toast.show(p.name + ' added ✓', 'ok');
+    var line = existing || this.cart[this.cart.length - 1];
+    if (Sales._lineShort(line)) {
+      if (typeof Shortages !== 'undefined') Shortages.alarm();
+      Toast.show('⚠️ Shortage: ' + p.name + ' — not enough in ' + DB.locationName(Sales._itemLoc(line)), 'warn');
+    } else Toast.show(p.name + ' added ✓', 'ok');
   },
 
   addToCart: function(sel) {
@@ -959,6 +1028,7 @@ var Sales = {
         + '<button onclick="Sales.removeItem('+i+')" style="width:22px;height:22px;border-radius:50%;background:var(--erb);border:1px solid var(--erbd);color:var(--er);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0">✕</button>'
         + '</div>'
         + Sales._itemLocHtml(item, i)
+        + Sales._shortHtml(item, i)
         + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end">'
         + '<div><div style="font-size:9px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:5px;font-family:var(--fm)">Qty</div>'
         + '<div style="display:flex;align-items:center;gap:5px">'
@@ -980,7 +1050,15 @@ var Sales = {
 
   setQty: function(i,val){
     var n=parseInt(val); if(!this.cart[i]||isNaN(n)||n<1) return;
+    var wasShort = Sales._lineShort(this.cart[i]) > 0;
     this.cart[i].qty=n;
+    if (wasShort !== (Sales._lineShort(this.cart[i]) > 0)) {
+      // the shortage box appears or goes away: redraw, keeping the cursor in the box
+      this.renderCart();
+      var inp = document.querySelectorAll('#s-cart-wrap input[type=number]')[i*2];
+      if (inp) { inp.focus(); var v = inp.value; inp.value = ''; inp.value = v; }
+      return;
+    }
     var cur=DB.getSettings().currency||'$';
     var el=Utils.get('lt-'+i); if(el) el.textContent=Utils.cur(this.cart[i].price*n,cur);
     this.updateTotals();
@@ -1066,6 +1144,7 @@ var Sales = {
     action=action||'close';
     if (this._saving) return;
     if(!this.cart.length){ Toast.show('Add at least one product','err'); return; }
+    if (!Sales._shortBlock(this._formItems())) return;
     // A scanned receipt must be confirmed by the staff member; its photo is stored first
     if (ReceiptScan.active() && scanMeta === undefined) {
       var invNo0 = (Utils.val('s-inv-no')||'').trim();
@@ -1099,6 +1178,7 @@ var Sales = {
       var nc = DB.findOrCreateCustomer(custName, custPhone);
       if (nc) finalCustId = nc.id;
     }
+    Sales._linkShortages(finalCustId, custName);
     // Save / update the customer's phone number on their record
     if (finalCustId && custPhone) {
       var ex = DB.getCustomers().find(function(c){ return c.id===finalCustId; });
@@ -1161,6 +1241,16 @@ var Sales = {
       return { id:i.id, name:i.name, price:i.price, cost:i.cost, qty:parseInt(i.qty)||1,
                location: main ? null : loc, locationName: DB.locationName(main ? DB.mainLocationId() : loc) };
     });
+  },
+  // Stop the save while a line is short, and point at the shortage box that says what to do
+  _shortBlock: function(items) {
+    var short = this._shortage(items);
+    if (!short) return true;
+    Toast.show(short + ' — take it from another place or put it on the shortage list', 'err');
+    var box = document.querySelector('#s-cart-wrap [role=alert]');
+    if (box && box.scrollIntoView) box.scrollIntoView({ behavior:'smooth', block:'center' });
+    if (typeof Shortages !== 'undefined') Shortages.alarm();
+    return false;
   },
   // First product there isn't enough of at its location (as this device knows it), or ''
   _shortage: function(items) {

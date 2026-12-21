@@ -22,6 +22,7 @@ var Customers = {
           <div class="page-sub">${list.length} customers · ${vip} VIP</div>
         </div>
         <div class="page-actions">
+          ${(() => { const n = typeof Shortages !== 'undefined' ? Shortages.waiting().length : 0; return n ? `<button class="btn-ghost btn-sm" onclick="Shortages.open('waiting')" title="Customers waiting for goods" style="color:var(--wa);border-color:var(--wa)">⏳ ${n}</button>` : ''; })()}
           <button class="btn-primary btn-sm" onclick="Customers.openAddModal()">＋ Add</button>
         </div>
       </div>
@@ -127,6 +128,7 @@ var Customers = {
             ${Utils.esc(c.name)}
             ${c.status==='VIP'?'<span class="badge badge-gold">VIP</span>':''}
             ${openBal>0?`<span class="badge badge-warn">Owes ${Utils.cur(openBal,cur)}</span>`:''}
+            ${(() => { const w = typeof Shortages !== 'undefined' ? Shortages.forCustomer(c.id, c.name) : []; return w.length ? `<span class="badge badge-warn" title="${Utils.esc(w.map(s => Utils.num(s.qty) + ' ' + (s.unit || '') + ' ' + s.productName).join(', '))}" onclick="event.stopPropagation();Shortages.open('waiting')" style="cursor:pointer">⏳ Waiting for ${w.length} item${w.length > 1 ? 's' : ''}</span>` : ''; })()}
           </div>
           <div class="list-meta">
             ${c.phone?`📞 ${Utils.esc(c.phone)}`:''}
