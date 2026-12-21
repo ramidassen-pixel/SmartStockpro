@@ -90,7 +90,8 @@ var Auth = {
   // keep the saved sign-in so it works once the connection is back.
   _offlineEnter: function() {
     var row = Utils.storage.get('ssp_profile');
-    if (row && row.id && row.business_id && row.status === 'active' && Auth._session) {
+    if (row && row.id && row.business_id && row.status === 'active' && Auth._session &&
+        row.id === Auth._tokenUserId(Auth._session.access_token)) {
       Auth._enterApp(row);
       try { Toast.show('📴 Offline — showing data saved on this device. Changes will sync when you are back online.', 'warn'); } catch(e) {}
       return;
@@ -108,7 +109,11 @@ var Auth = {
       'apikey':         SUPABASE_ANON,
       'Authorization': 'Bearer ' + Auth._session.access_token,
     };
-    fetch(SUPABASE_URL + '/rest/v1/platform_users?select=*', { headers: hdr })
+    // Ask for THIS person's row only. The owner may read every team member's
+    // row, so an unfiltered list could open the app as someone else.
+    var uid = Auth._tokenUserId(Auth._session.access_token);
+    if (!uid) { Auth._backToLogin('🔒 Your session has expired. Please sign in again.'); return; }
+    fetch(SUPABASE_URL + '/rest/v1/platform_users?id=eq.' + encodeURIComponent(uid) + '&select=*', { headers: hdr })
       .then(function(r) {
         if (r.status === 401) {
           // Token expired or revoked: renew once, then give up and ask to sign in
@@ -175,6 +180,15 @@ var Auth = {
       .catch(function() {
         Auth._offlineEnter();
       });
+  },
+
+  // The signed-in user's id (the "sub" claim inside the access token)
+  _tokenUserId: function(token) {
+    try {
+      var p = String(token || '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (p.length % 4) p += '=';
+      return JSON.parse(atob(p)).sub || null;
+    } catch(e) { return null; }
   },
 
   // ── Self-healing profile provisioning ─────────────────────────────────────
