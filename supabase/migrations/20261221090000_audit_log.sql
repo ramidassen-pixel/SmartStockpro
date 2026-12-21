@@ -143,6 +143,8 @@ returns boolean language sql stable security definer set search_path = '' as $$
   select p_via = 'server' and not exists (
     select 1 from public.platform_businesses b where b.id = p_business and coalesce(b.status, '') <> 'pending_deletion');
 $$;
+revoke all on function public._audit_purging(text, text) from public, anon;
+grant execute on function public._audit_purging(text, text) to authenticated;   -- the audit triggers run as the caller
 
 -- AFTER trigger for the biz_* tables (id, business_id, data, deleted; biz_settings has no id or deleted)
 -- The audit triggers run as the caller (no security definer): current_user is
@@ -251,6 +253,7 @@ end $$;
 drop trigger if exists trg_audit_purge on public.platform_businesses;
 create trigger trg_audit_purge after delete on public.platform_businesses
   for each row execute function public.audit_purge_business();
+revoke all on function public.audit_purge_business() from public, anon, authenticated;   -- fired by its trigger only
 
 -- Reading the log: newest first, 100 at a time (p_before = the last id already shown)
 create or replace function public.audit_log_list(p_before bigint default null, p_limit int default 100,
