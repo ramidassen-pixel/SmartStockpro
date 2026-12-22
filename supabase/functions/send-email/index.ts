@@ -1,6 +1,6 @@
 // send-email — app notification emails, sent through the Brevo email API.
 //
-// Only two emails can be sent, and the server decides who gets them and what
+// Only three emails can be sent, and the server decides who gets them and what
 // they say (the app can no longer pass its own "to" address or HTML):
 //   { type: 'approved', userId }  → tells a staff member their account was
 //      approved. The caller must be an active primary_admin of that staff
@@ -8,6 +8,10 @@
 //   { type: 'support', ticketId } → tells the platform owner about a new
 //      support ticket. The ticket must belong to the caller and be under
 //      15 minutes old.
+//   { type: 'join_request' }      → tells the owner (active primary_admin) of
+//      the caller's business that the caller asked to join. The caller must
+//      be a pending staff member registered in the last 7 days. Sent once per
+//      joiner: a biz_notifications row 'join-request:<id>' marks it sent.
 //
 // The caller must be signed in (Bearer user token).
 //
@@ -122,6 +126,43 @@ Deno.serve(async (req: Request) => {
       const subject = `[SmartStock Support] ${t.ticket_number}: ${String(t.subject || '').slice(0, 120)}`;
       const replyTo = typeof t.user_email === 'string' && t.user_email.includes('@') ? t.user_email : undefined;
       const ok = await brevo(SUPPORT_EMAIL, 'SmartStock Support', subject, html, replyTo);
+      return json({ success: ok, sent: ok }, ok ? 200 : 502);
+    }
+
+    if (type === 'join_request') {
+      const me = await one(`platform_users?id=eq.${encodeURIComponent(uid)}&select=id,name,email,phone,business_id,status,role,registered_at`);
+      if (!me || me.status !== 'pending' || me.role === 'primary_admin') return json({ error: 'No pending join request', sent: false }, 404);
+      if (Date.now() - new Date(me.registered_at).getTime() > 7 * 24 * 60 * 60 * 1000) return json({ error: 'Request too old', sent: false }, 409);
+      const owner = await one(`platform_users?business_id=eq.${encodeURIComponent(me.business_id)}&role=eq.primary_admin&status=eq.active&select=name,email&order=registered_at&limit=1`);
+      if (!owner || !owner.email) return json({ error: 'No owner to tell', sent: false }, 404);
+
+      // Claim the "sent" marker first, so reloads and retries never send twice
+      const markId = `join-request:${me.id}`;
+      const mark = await fetch(`${SUPABASE_URL}/rest/v1/biz_notifications?on_conflict=id,business_id`, {
+        method: 'POST',
+        headers: { ...svc, 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' },
+        body: JSON.stringify({ id: markId, business_id: me.business_id, data: {
+          type: 'join_request', userId: me.id, name: me.name, email: me.email,
+          for_roles: ['primary_admin'], go: 'usermgmt', createdAt: new Date().toISOString(),
+        } }),
+      });
+      if (!mark.ok) return json({ error: 'Could not record request', sent: false }, 500);
+      const claimed = await mark.json().catch(() => []);
+      if (!Array.isArray(claimed) || !claimed.length) return json({ success: true, sent: false, already: true });
+
+      const biz = await one(`platform_businesses?id=eq.${encodeURIComponent(me.business_id)}&select=name`);
+      const bizName = (biz && biz.name) || 'your business';
+      const row = (k: string, v: unknown) => `<tr><td style="padding:4px 10px 4px 0;color:#7e8ba8;white-space:nowrap">${k}</td><td style="padding:4px 0;color:#f0f3ff">${esc(v)}</td></tr>`;
+      const html = frame('👋', '#D4A843', 'New Join Request',
+        `<p style="text-align:center">Hello <strong style="color:#f0f3ff">${esc(owner.name || 'there')}</strong>, someone wants to join <strong style="color:#D4A843">${esc(bizName)}</strong>.</p>
+<table style="font-size:14px;border-collapse:collapse;margin:0 auto 16px">${row('Name', me.name)}${row('Email', me.email)}${me.phone ? row('Phone', me.phone) : ''}</table>
+<p style="text-align:center">They can't sign in until you approve them in <strong style="color:#f0f3ff">Team &amp; Access</strong>. If you don't know this person, reject the request.</p>
+<p style="text-align:center;margin:24px 0 4px"><a href="${APP_URL}#usermgmt" style="display:inline-block;background:linear-gradient(135deg,#F0C866,#8C6A18);color:#07080D;font-weight:800;padding:15px 34px;border-radius:12px;text-decoration:none">Review in Team &amp; Access →</a></p>`);
+      const ok = await brevo(owner.email, owner.name || '', `${String(me.name || 'Someone').slice(0, 80)} wants to join ${String(bizName).slice(0, 80)}`, html);
+      if (!ok) {
+        // Let a later try send it
+        await fetch(`${SUPABASE_URL}/rest/v1/biz_notifications?id=eq.${encodeURIComponent(markId)}&business_id=eq.${encodeURIComponent(me.business_id)}`, { method: 'DELETE', headers: svc });
+      }
       return json({ success: ok, sent: ok }, ok ? 200 : 502);
     }
 

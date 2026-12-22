@@ -1,8 +1,43 @@
 /* === notifications.js ===
-   Alerts built from live business data. Opening a notification (or tapping ×) marks it read
+   Alerts built from live business data, plus join requests waiting for the owner's approval. Opening a notification (or tapping ×) marks it read
    and removes it; it only comes back if the situation changes (e.g. stock drops further). */
 var Notifs = {
   _list: [],
+  _pending: [],      // staff waiting for approval (owner only), read live from platform_users
+  _pendingAt: 0,
+  _pendingBusy: null,
+
+  // Pending join requests live only on the server (platform_users), not in the
+  // synced business data, so ask for them directly. Owner only; at most once a
+  // minute unless forced. Resolves with the current list.
+  fetchPending: function(force) {
+    var self = this;
+    var u = (typeof Auth !== 'undefined') && Auth.currentUser;
+    var token = (typeof Auth !== 'undefined') && Auth._session && Auth._session.access_token;
+    var biz = (typeof DB !== 'undefined') && DB._bizId;
+    if (!u || u.role !== 'primary_admin' || !token || !biz || typeof SUPABASE_URL === 'undefined') {
+      self._pending = [];
+      return Promise.resolve([]);
+    }
+    if (self._pendingBusy) return self._pendingBusy;
+    if (!force && Date.now() - self._pendingAt < 60000) return Promise.resolve(self._pending);
+    self._pendingAt = Date.now();
+    self._pendingBusy = fetch(SUPABASE_URL + '/rest/v1/platform_users?business_id=eq.' + encodeURIComponent(biz)
+        + '&status=eq.pending&select=id,name,email,registered_at&order=registered_at', {
+        headers: { 'apikey': SUPABASE_ANON, 'Authorization': 'Bearer ' + token },
+      })
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(rows) {
+        if (!Array.isArray(rows)) return self._pending;   // keep what we had
+        var before = self._pending.map(function(p) { return p.id; }).join();
+        self._pending = rows;
+        if (rows.map(function(p) { return p.id; }).join() !== before) self.check(true);
+        return rows;
+      })
+      .catch(function() { return self._pending; })
+      .then(function(rows) { self._pendingBusy = null; return rows; });
+    return self._pendingBusy;
+  },
 
   _readKey: function() {
     var biz = (typeof DB !== 'undefined' && DB._bizId) || 'local';
@@ -19,6 +54,12 @@ var Notifs = {
   // Build every current alert. Each has a key that changes when the situation changes.
   _build: function() {
     var list = [];
+    // People asking to join the business (owner only — see fetchPending)
+    this._pending.forEach(function(u) {
+      list.push({ key: 'join:' + u.id, type: 'warn', icon: 'users',
+        title: (u.name || u.email || 'Someone') + ' wants to join your team',
+        body: (u.email ? u.email + ' · ' : '') + 'Approve or reject in Team & Access.', go: 'usermgmt' });
+    });
     var today = Utils.today(), month = today.slice(0, 7);
     var cur = (DB.getSettings().currency) || '$';
     var stats = DB.stats();
@@ -65,7 +106,8 @@ var Notifs = {
     return list;
   },
 
-  check: function() {
+  check: function(skipFetch) {
+    if (!skipFetch) this.fetchPending();
     var all = this._build();
     var read = this._getRead();
     // Forget read-marks for alerts that no longer exist (keeps storage small)
@@ -108,7 +150,7 @@ var Notifs = {
             + '<button class="ni-dismiss" onclick="event.stopPropagation();Notifs.dismiss(' + i + ')" aria-label="Mark as read">' + ico('plus', 16) + '</button>'
             + '</div>';
         }).join('')
-      : '<div class="notif-empty"><div class="ne-icon">' + ico('bell', 26) + '</div><div class="ne-title">You\'re all caught up</div><div class="ne-sub">New alerts about stock, payments and salaries will appear here.</div></div>';
+      : '<div class="notif-empty"><div class="ne-icon">' + ico('bell', 26) + '</div><div class="ne-title">You\'re all caught up</div><div class="ne-sub">New alerts about stock, payments, salaries and join requests will appear here.</div></div>';
     panel.innerHTML = head + '<div class="notif-list" id="notif-list">' + body + '</div>';
   },
 
@@ -158,3 +200,7 @@ document.addEventListener('click', function(e) {
   p.classList.add('hidden');
 });
 document.addEventListener('keydown', function(e) { if (e.key === 'Escape') Notifs.close(); });
+// Pick up new join requests while the app stays open (fetchPending skips non-owners)
+setInterval(function() {
+  if (document.visibilityState === 'visible') Notifs.check();
+}, 120000);
