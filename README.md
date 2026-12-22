@@ -32,10 +32,18 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 - Professional invoice printing (A4)
 - Payment receipt generation
 - Outstanding balance management
-- **Receipt scan:** photograph a handwritten paper receipt (or scan it from the computer with the phone's camera via a QR code) and the New Sale form fills itself. Staff check every line before saving.
+- Edit a saved invoice; choose the staff member who made each sale ("Sold by")
+- Choose Store or a warehouse for each line of a sale
+- **Shortage alarm:** if a line is short at its location, the sale warns (with a beep) and won't save until you take it from another location or put the missing quantity on the customer's **shortage list**. The list shows who is waiting for what and which items can be served now.
+- **Receipt scan:** photograph a handwritten paper receipt and the New Sale form fills itself. From a computer, scan the QR code with a phone: it opens a camera page that needs no app and no sign-in. Staff check every line before saving.
 
 ### 📦 Inventory Management
 - Full product CRUD with categories
+- Add Product suggests existing products (with their stock) while you type
+- **Stock locations:** the Store and any warehouses, with transfers between them
+- Stock count screen; the money value of count differences is shown
+- Price and cost history for each product
+- Select several products and clear their quantity
 - Low stock alerts & reorder notifications
 - Cost price & selling price tracking
 - Stock value calculations
@@ -50,9 +58,10 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 ### 🏭 Supply Management
 - Purchase Orders (PO-YYYY-XXXX)
 - Goods Received Notes (GRN)
-- Supplier invoice & bill tracking
+- Supplier bills linked to the goods received
 - Reorder alerts with Auto-PO generation
 - Weighted average cost calculation
+- **Shipments:** group a container's deliveries with freight, duty, clearing and other costs (USD or LRD) and spread them over the items' cost prices
 
 ### 📄 Quotations
 - Professional quotations (QT-YYYY-XXXX)
@@ -62,13 +71,17 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 - Professional A4 print layout
 
 ### 📊 Financial Reports
-- Profit & Loss statement
-- Cash Available calculation
+- Profit & Loss statement (net profit subtracts the cost of goods sold)
+- Warning for sales whose products have no cost price
+- **Cash accounts:** cash drawer, Mobile Money and Bank balances, with transfers, owner money in/out and count adjustments
+- Business reports: stock by location, cash flow, payables, profit
 - COGS breakdown by product
 - Expense analysis by category
 - 6-month revenue trend chart
 - Daily & monthly reports
-- Day and month closing
+- **Daily Closing:** a saved end-of-day cashier report (invoice list, counted cash vs. what the drawer should hold, one-page printout). Once a day is closed it is **locked**: its sales, payments, expenses and cash can't be changed until a manager reopens it with a reason.
+- Month closing
+- Privacy mode hides every profit figure on the dashboard
 
 ### 🤖 AI Business Assistant
 - Ask questions about your business in plain English or French
@@ -76,11 +89,13 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 - Daily business report with Executive Summary, Health Score /100 and recommendations
 - Can *propose* a WhatsApp message or a draft purchase order — nothing happens until you confirm
 - Runs on a free AI provider (Google Gemini or Groq) or on Claude (Anthropic), set on the server
+- Follows each person's access: someone without See Cost Prices & Profit or See Salaries gets answers without those figures
 
 ### 👔 Team & Businesses
 - Email sign-up; the person who creates a business becomes its owner
 - Staff join an existing business and wait for the owner's approval
-- Roles and permissions for each team member
+- **Team & Access:** the owner picks a starting role for each member, then ticks or unticks individual permissions, including **See Cost Prices & Profit** and **See Salaries**. Pages a member may not use are hidden, and the database enforces the same permissions, so they can't be worked around.
+- **Activity log:** every add, change and delete (sales, payments, expenses, salaries, cash, closings, products, customers, staff and more) is recorded by the database with who did it and what changed. Nobody, the owner included, can edit or delete the log; each line is fingerprinted to the one before it, so tampering shows.
 - One account can belong to more than one business
 
 ### 💳 Plans & Billing
@@ -108,6 +123,7 @@ SmartStockpro/
 ├── confirm.html                  ← Email confirmation page
 ├── forgot.html                   ← "Send me a reset link" page
 ├── reset.html                    ← Set a new password (from the email link)
+├── scan.html                     ← Phone camera page for receipt scan (no app, no sign-in)
 ├── sw.js                         ← Service worker (root scope, offline cache)
 ├── README.md
 │
@@ -134,18 +150,18 @@ SmartStockpro/
 │
 ├── modules/
 │   ├── dashboard/                ← KPIs, breakdown card, toggles
-│   ├── products/                 ← Product CRUD, stock movements
+│   ├── products/                 ← Products, stock movements, locations, shortage list
 │   ├── sales/                    ← POS, invoicing, receipts, receipt scan
 │   ├── customers/                ← Customer profiles
-│   ├── suppliers/                ← Suppliers; PO, GRN, bills, reorder
+│   ├── suppliers/                ← Suppliers; PO, GRN, bills, reorder, shipments
 │   ├── expenses/                 ← Expenses, recurring cost allocations
 │   ├── salary/                   ← Payroll
-│   ├── finance/                  ← P&L, cash flow
-│   ├── reports/                  ← Financial & daily reports
+│   ├── finance/                  ← P&L, cash flow, cash accounts
+│   ├── reports/                  ← Financial, daily and business reports
 │   ├── quotations/               ← Quotations
 │   ├── billing/                  ← Plans & Mobile Money payments
 │   ├── ai/                       ← AI assistant & reports
-│   ├── closing/                  ← Day/month closing
+│   ├── closing/                  ← Daily Closing (locks the day), month closing
 │   ├── support/                  ← Support center
 │   ├── usermgmt/                 ← User management
 │   └── settings/                 ← Settings, More menu, backup/export
@@ -157,7 +173,7 @@ SmartStockpro/
 │   │   ├── scan-receipt/         ← Reads receipt photos with AI
 │   │   ├── send-email/           ← App emails through the Brevo API
 │   │   └── admin-data/           ← Platform-owner admin & support data
-│   └── migrations/               ← Database changes (security, sales/stock, AI views, plans, backups)
+│   └── migrations/               ← Database changes (security & permissions, sales/stock, AI views, plans, backups, day lock, activity log)
 │
 ├── ai-eval/                      ← 45-question test suite for the AI assistant (see ai-eval/README.md)
 ├── marketing/                    ← Landing page copy & outreach messages
