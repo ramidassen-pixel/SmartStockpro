@@ -53,7 +53,13 @@ var App = {
       if (typeof Sidebar !== 'undefined') Sidebar.syncBrand();
       try { Notifs.check(); } catch(e2) {}
       if (typeof SuperAdmin !== 'undefined') { SuperAdmin._isAdmin = null; SuperAdmin.check(); }   // shows Platform Admin in More for the platform owner
-      Router.go('dashboard');
+      // Opened from the "Review in Team & Access" link in a join-request email
+      var startPage = 'dashboard';
+      if (location.hash === '#usermgmt') {
+        startPage = 'usermgmt';
+        try { history.replaceState(null, '', location.pathname + location.search); } catch(e3) {}
+      }
+      Router.go(startPage);
     } catch(e) { console.error('showShell:', e); Router.go('dashboard'); }
     // Opened from a computer's "Scan receipt with phone" QR code
     if (typeof ReceiptScan !== 'undefined') setTimeout(function() { try { ReceiptScan.phoneCheck(); } catch(e) {} }, 600);

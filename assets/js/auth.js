@@ -139,6 +139,8 @@ var Auth = {
           }
           Utils.storage.del('ssp_profile');   // only an active, entered profile is kept for offline use
           if (row.status === 'pending') {
+            // Email the owner about this request (the server sends it only once)
+            Auth._sendEmail({ type: 'join_request' }, null);
             Auth._showPendingApproval({ businessIds: [row.business_id] });
             return;
           }
@@ -323,10 +325,12 @@ var Auth = {
           App.showShell(); // show UI immediately from local cache
           DB.syncFromCloud().then(function() {
             // (DB.syncFromCloud re-renders the current page and photo itself)
-            if (user.role === 'primary_admin') {
-              var pendingCount = 0;
-              try { pendingCount = (DB.get('users') || []).filter(function(u){ return u.status === 'pending'; }).length; } catch(e){}
-              if (pendingCount > 0) Toast.show('📋 ' + pendingCount + ' user approval(s) pending — check Team & Access', 'warn');
+            // Pending staff are only on the server, not in the synced data
+            if (user.role === 'primary_admin' && typeof Notifs !== 'undefined') {
+              Notifs.fetchPending(true).then(function(pending) {
+                var n = (pending || []).length;
+                if (n > 0) Toast.show('📋 ' + n + ' join request' + (n > 1 ? 's' : '') + ' waiting — check Team & Access', 'warn');
+              });
             }
           });
         } catch(e) {
@@ -717,6 +721,7 @@ var Auth = {
       try { if (typeof AuditLog !== 'undefined') AuditLog.record('USER_APPROVED', 'Approved: ' + u.name + ' as ' + (role||u.role)); } catch(e) {}
       Auth._sendEmail({ type: 'approved', userId: u.id }, null);
       Toast.show(u.name + ' approved ✓', 'ok');
+      try { if (typeof Notifs !== 'undefined') Notifs.fetchPending(true); } catch(e) {}
     })
     .catch(function() { Toast.show('Could not approve — check connection', 'err'); });
   },
@@ -735,6 +740,7 @@ var Auth = {
     .then(function(){
       try { if (typeof AuditLog !== 'undefined') AuditLog.record('USER_REJECTED', 'Rejected user: ' + userId); } catch(e) {}
       Toast.show('User rejected', 'warn');
+      try { if (typeof Notifs !== 'undefined') Notifs.fetchPending(true); } catch(e) {}
     })
     .catch(function() { Toast.show('Could not reject — check connection', 'err'); });
   },
