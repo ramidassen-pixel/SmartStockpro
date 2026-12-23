@@ -394,6 +394,7 @@ var DB = {
           if (msg.event !== 'postgres_changes') return;
           var payload = msg.payload && msg.payload.data;
           if (!payload) return;
+          if (typeof TeamAlerts !== 'undefined') TeamAlerts.soon();
           self._pullTableByEvent(payload.table, payload.type, payload.record, payload.old_record);
         } catch(err) {}
       };
