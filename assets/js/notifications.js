@@ -60,6 +60,8 @@ var Notifs = {
         title: (u.name || u.email || 'Someone') + ' wants to join your team',
         body: (u.email ? u.email + ' · ' : '') + 'Approve or reject in Team & Access.', go: 'usermgmt' });
     });
+    // What the rest of the team has been doing (owner and admins — see teamalerts.js)
+    if (typeof TeamAlerts !== 'undefined') list = list.concat(TeamAlerts.items());
     var today = Utils.today(), month = today.slice(0, 7);
     var cur = (DB.getSettings().currency) || '$';
     var stats = DB.stats();
@@ -112,7 +114,10 @@ var Notifs = {
     var read = this._getRead();
     // Forget read-marks for alerts that no longer exist (keeps storage small)
     var keys = all.map(function(n) { return n.key; });
-    var keep = read.filter(function(k) { return keys.indexOf(k) >= 0; });
+    var keep = read.filter(function(k) {
+      if (k.indexOf('act:') === 0 && !(typeof TeamAlerts !== 'undefined' && TeamAlerts._loaded)) return true; // activity not fetched yet
+      return keys.indexOf(k) >= 0;
+    });
     if (keep.length !== read.length) this._setRead(keep);
     this._list = all.filter(function(n) { return keep.indexOf(n.key) < 0; });
     this._renderBadge();
@@ -140,7 +145,7 @@ var Notifs = {
       + '<div class="nh-actions">'
       + (n ? '<button class="nh-btn" onclick="Notifs.markAllRead()">Mark all as read</button>' : '')
       + '<button class="nh-close" onclick="Notifs.close()" aria-label="Close notifications">' + ico('plus', 18) + '</button>'
-      + '</div></div>';
+      + '</div></div>' + (typeof TeamAlerts !== 'undefined' ? TeamAlerts.controls() : '');
     var body = n
       ? this._list.map(function(item, i) {
           return '<div class="notif-item n-' + item.type + '" role="button" tabindex="0" onclick="Notifs.open(' + i + ')" onkeydown="if(event.key===\'Enter\')Notifs.open(' + i + ')">'
@@ -150,7 +155,7 @@ var Notifs = {
             + '<button class="ni-dismiss" onclick="event.stopPropagation();Notifs.dismiss(' + i + ')" aria-label="Mark as read">' + ico('plus', 16) + '</button>'
             + '</div>';
         }).join('')
-      : '<div class="notif-empty"><div class="ne-icon">' + ico('bell', 26) + '</div><div class="ne-title">You\'re all caught up</div><div class="ne-sub">New alerts about stock, payments, salaries and join requests will appear here.</div></div>';
+      : '<div class="notif-empty"><div class="ne-icon">' + ico('bell', 26) + '</div><div class="ne-title">You\'re all caught up</div><div class="ne-sub">New alerts about team activity, stock, payments, salaries and join requests will appear here.</div></div>';
     panel.innerHTML = head + '<div class="notif-list" id="notif-list">' + body + '</div>';
   },
 

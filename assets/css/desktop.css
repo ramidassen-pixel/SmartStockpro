@@ -130,6 +130,7 @@ html body { background:var(--bg); }
 .nh-count { display:inline-block; margin-left:8px; min-width:20px; padding:1px 7px; border-radius:99px; background:var(--er); color:#fff; font-size:11px; font-weight:800; text-align:center; vertical-align:2px; }
 .nh-actions { display:flex; align-items:center; gap:6px; }
 .nh-btn { font-size:12px; font-weight:700; color:var(--g); padding:6px 8px; border-radius:var(--r8); }
+.nh-alerts { display:flex; flex-wrap:wrap; gap:4px; padding:6px 8px; border-bottom:1px solid var(--bd); flex-shrink:0; }
 .nh-btn:hover { background:var(--gb); }
 .nh-close, .ni-dismiss { display:flex; align-items:center; justify-content:center; width:30px; height:30px; border-radius:var(--r8); color:var(--t3); }
 .nh-close svg, .ni-dismiss svg { transform:rotate(45deg); }

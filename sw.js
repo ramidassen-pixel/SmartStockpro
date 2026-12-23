@@ -1,4 +1,4 @@
-﻿const CACHE = 'ssp-v6.66';
+﻿const CACHE = 'ssp-v6.67';
 const ASSETS = [
   './',
   'index.html',
@@ -23,6 +23,7 @@ const ASSETS = [
   'assets/js/quickcreate.js',
   'assets/js/router.js',
   'assets/js/notifications.js',
+  'assets/js/teamalerts.js',
   'assets/js/charts.js',
   'assets/js/app.js',
   'assets/js/rbac.js',
@@ -67,6 +68,12 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+// Tapping a team-activity pop-up brings the app to the front
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(list =>
+    list.length ? list[0].focus() : self.clients.openWindow('./')));
 });
 // Network-first: when online, always use the newest files (so every device runs the
 // same version); fall back to the cached copy only when offline.
