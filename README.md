@@ -172,6 +172,7 @@ SmartStockpro/
 │   │   ├── ai-agent/, ai-proxy/  ← Older AI endpoints
 │   │   ├── scan-receipt/         ← Reads receipt photos with AI
 │   │   ├── send-email/           ← App emails through the Brevo API
+│   │   ├── team-push/            ← Phone alerts about team activity while the app is closed
 │   │   └── admin-data/           ← Platform-owner admin & support data
 │   └── migrations/               ← Database changes (security & permissions, sales/stock, AI views, plans, backups, day lock, activity log)
 │
@@ -255,7 +256,15 @@ Then open http://127.0.0.1:8766. The local copy talks to the live Supabase proje
 
 ### Supabase
 - Database changes go in `supabase/migrations/` (one dated `.sql` file each).
-- Edge Functions are deployed with JWT verification **on**. AI and email keys are Supabase secrets: `AI_API_KEY` (or `GEMINI_API_KEY` / `GROQ_API_KEY`), `ANTHROPIC_API_KEY`, optional `AI_PROVIDER`, `AI_MODEL`, `SCAN_MODEL`, `BUSINESS_TZ`.
+- Edge Functions are deployed with JWT verification **on**, except `send-email`, `admin-data` and `team-push`, which check the caller themselves. AI and email keys are Supabase secrets: `AI_API_KEY` (or `GEMINI_API_KEY` / `GROQ_API_KEY`), `ANTHROPIC_API_KEY`, optional `AI_PROVIDER`, `AI_MODEL`, `SCAN_MODEL`, `BUSINESS_TZ`.
+
+### Push alerts while the app is closed
+Order matters:
+1. Make a key pair with `npx web-push generate-vapid-keys` and save both as Supabase secrets, `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Keep them: new keys mean every device has to open the app once before its alerts work again.
+2. Deploy `supabase/functions/team-push` with JWT verification off.
+3. Apply `supabase/migrations/20261223090000_team_push.sql`, then publish the app.
+
+Each owner or admin turns alerts on from the bell ("When app is closed"). iPhones need the app on the Home Screen. Tests: `node --test supabase/tests/team-push.test.mjs`.
 
 ### Test the AI assistant
 See `ai-eval/README.md`: make the day's answer key from the database, then run `ai-eval/run.mjs` to grade the agent on 45 questions.

@@ -53,6 +53,7 @@ var App = {
       if (typeof Sidebar !== 'undefined') Sidebar.syncBrand();
       try { Notifs.check(); } catch(e2) {}
       try { TeamAlerts.fetch(); } catch(e4) {}   // bell + ringtone for what the team does
+      try { TeamAlerts.syncPush(); } catch(e5) {}   // alerts while the app is closed
       if (typeof SuperAdmin !== 'undefined') { SuperAdmin._isAdmin = null; SuperAdmin.check(); }   // shows Platform Admin in More for the platform owner
       // Opened from the "Review in Team & Access" link in a join-request email
       var startPage = 'dashboard';

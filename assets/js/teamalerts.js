@@ -2,7 +2,9 @@
    Tells the owner / admins when someone else on the team does something: a line in
    the bell, a pop-up, and a ringtone of its own. The events come from the activity log
    the database keeps (audit_log_list), so nothing a team member does is missed.
-   Works while the app is open, also in a background tab. */
+   Works while the app is open, also in a background tab. When the app is closed, the
+   server sends the same alerts as push notifications to devices that turned them on
+   (supabase/functions/team-push, shown by sw.js). */
 var TeamAlerts = {
   WINDOW: 100,         // newest log lines looked at
   _rows: [],           // log lines worth showing, newest first
@@ -13,6 +15,8 @@ var TeamAlerts = {
   _timer: null,
   _ctx: null,
   _ringWaiting: false, // browsers block sound until the first tap: ring then
+  _push: null,         // this browser's push subscription, when alerts while closed are on
+  _pushBusy: false,
 
   // Owner and admins only (the server checks the permission too)
   isFor: function() {
@@ -56,8 +60,12 @@ var TeamAlerts = {
     Utils.storage.set(key, Math.max(this._newest, Number(last) || 0));
     if (typeof Notifs !== 'undefined') Notifs.check(true);
     if (last === null) return;   // first time on this device: list, but don't ring for old activity
-    var fresh = this._rows.filter(function(l) { return Number(l.id) > Number(last); });
-    if (fresh.length) this._alert(fresh);
+    var self = this, biz = DB._bizId;
+    this._pushedId(biz).then(function(pushed) {   // already shown while the app was closed
+      if (DB._bizId !== biz) return;
+      var fresh = self._rows.filter(function(l) { return Number(l.id) > Math.max(Number(last), pushed); });
+      if (fresh.length) self._alert(fresh);
+    });
   },
 
   // Other people's activity, without the lines the app writes by itself
@@ -187,19 +195,114 @@ var TeamAlerts = {
   askPopups: function() {
     Notification.requestPermission().then(function(p) {
       Notifs._renderPanel();
+      if (p === 'granted' && TeamAlerts._canPush()) { TeamAlerts.pushOn(); return; }
       Toast.show(p === 'granted' ? 'Pop-up alerts are on' : 'Pop-ups are blocked. Allow notifications for this site in your browser settings.', p === 'granted' ? 'ok' : 'warn');
     });
+  },
+
+  // ── Alerts while the app is closed (web push) ───────────────────────────
+  _canPush: function() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; },
+
+  // Newest log line sw.js has shown as a push on this device
+  _pushedId: function(biz) {
+    if (!('caches' in window)) return Promise.resolve(0);
+    return caches.match('push-last').then(function(r) { return r ? r.json() : null; })
+      .then(function(d) { return d && d.biz === biz ? Number(d.id) || 0 : 0; }).catch(function() { return 0; });
+  },
+
+  // Subscribe this browser and tell the server. Safe to repeat.
+  _subscribe: function() {
+    var self = this, reg;
+    return navigator.serviceWorker.ready.then(function(r) {
+      reg = r;
+      return fetch(DB._url() + '/functions/v1/team-push');
+    }).then(function(r) {
+      if (!r.ok) throw new Error('Push alerts are not set up on the server yet');
+      return r.json();
+    }).then(function(d) {
+      var raw = atob(d.key.replace(/-/g, '+').replace(/_/g, '/')), key = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) key[i] = raw.charCodeAt(i);
+      return reg.pushManager.getSubscription().then(function(sub) {
+        var old = sub && sub.options && sub.options.applicationServerKey;
+        var same = old && new Uint8Array(old).join() === key.join();
+        if (sub && same) return sub;
+        return (sub ? sub.unsubscribe() : Promise.resolve()).then(function() {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        });
+      });
+    }).then(function(sub) {
+      var k = sub.toJSON().keys;
+      return DB.rpc('push_subscribe', { p_endpoint: sub.endpoint, p_p256dh: k.p256dh, p_auth: k.auth })
+        .then(function() { self._push = sub; });
+    });
+  },
+
+  pushOn: function() {
+    var self = this, key = self._key('push');
+    if (self._pushBusy) return;
+    self._pushBusy = true;
+    self._subscribe().then(function() {
+      Utils.storage.set(key, true);
+      Toast.show('Alerts are on, also when the app is closed', 'ok');
+    }).catch(function(e) {
+      Toast.show('Could not turn on alerts while the app is closed: ' + ((e && e.message) || 'try again'), 'warn', 6000);
+    }).then(function() { self._pushBusy = false; Notifs._renderPanel(); });
+  },
+
+  pushOff: function() {
+    Utils.storage.set(this._key('push'), false);
+    this._dropPush();
+    Notifs._renderPanel();
+    Toast.show('Alerts while the app is closed are off', 'ok');
+  },
+
+  // Stop pushes to this browser: here, and in the server's list. Also called at sign-out,
+  // just before the page reloads (keepalive lets the request finish).
+  _dropPush: function() {
+    var sub = this._push;
+    this._push = null;
+    if (!sub) return;
+    sub.unsubscribe().catch(function() {});
+    fetch(DB._rest('push_subscriptions') + '?endpoint=eq.' + encodeURIComponent(sub.endpoint), {
+      method: 'DELETE', keepalive: true, headers: DB._hdr(),
+    }).catch(function() {});
+  },
+
+  // At app start: renew this person's subscription, or end one left by someone else who
+  // used this browser, so their alerts don't show up here
+  syncPush: function() {
+    var self = this;
+    if (!self._canPush() || !Auth.currentUser || !DB._bizId) return;
+    var wanted = Utils.storage.get(self._key('push')) === true;
+    navigator.serviceWorker.ready.then(function(reg) { return reg.pushManager.getSubscription(); }).then(function(sub) {
+      if (!wanted) { if (sub) return sub.unsubscribe(); return; }
+      if (!self.isFor() || Notification.permission !== 'granted') return;
+      self._push = sub;   // still works offline or if the renewal below fails
+      return self._subscribe();
+    }).catch(function() {}).then(function() { Notifs._renderPanel(); });
   },
 
   // Controls under the panel title
   controls: function() {
     if (!this.isFor()) return '';
-    var on = this.soundOn();
+    var on = this.soundOn(), perm = 'Notification' in window ? Notification.permission : '';
+    var d = (typeof Install !== 'undefined') ? Install.device() : {};
+    var hint = '';
+    if (d.ios && !Install.isInstalled()) {
+      hint = 'To get alerts when the app is closed on iPhone or iPad, first add SmartStock to your Home Screen (Share, then Add to Home Screen) and open it from there.';
+    } else if (perm === 'denied') {
+      hint = 'Pop-ups are blocked. Allow notifications for SmartStock in your device or browser settings to get alerts when the app is closed.';
+    } else if (this._canPush()) {
+      hint = 'When the app is closed, alerts use your phone\'s own notification sound, not the SmartStock ringtone.';
+    }
     return '<div class="nh-alerts">'
       + '<button class="nh-btn" aria-pressed="' + on + '" onclick="TeamAlerts.toggleSound()">Ringtone: ' + (on ? 'On' : 'Off') + '</button>'
       + (on ? '<button class="nh-btn" onclick="TeamAlerts.ring()">Test sound</button>' : '')
       + ('Notification' in window && Notification.permission === 'default'
         ? '<button class="nh-btn" onclick="TeamAlerts.askPopups()">Allow pop-ups</button>' : '')
+      + (perm === 'granted' && this._canPush()
+        ? '<button class="nh-btn" aria-pressed="' + !!this._push + '" onclick="TeamAlerts.' + (this._push ? 'pushOff' : 'pushOn') + '()">When app is closed: ' + (this._push ? 'On' : 'Off') + '</button>' : '')
+      + (hint ? '<div class="nh-hint">' + hint + '</div>' : '')
       + '</div>';
   },
 };
@@ -209,4 +312,13 @@ var TeamAlerts = {
 setInterval(function() { TeamAlerts.fetch(); }, 45000);
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible') TeamAlerts.soon();
+});
+// sw.js got a push while the app is open: it asks whether this page already alerted about it
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function(e) {
+  var m = e.data || {};
+  if (m.type !== 'team-push') return;
+  var mine = TeamAlerts.isFor() && DB._bizId === m.biz;
+  var onScreen = !!mine && document.visibilityState === 'visible';   // then fetch() alerts, if it hasn't yet
+  if (e.ports[0]) e.ports[0].postMessage({ seen: onScreen || (!!mine && Number(Utils.storage.get(TeamAlerts._key('last'))) >= m.id) });
+  if (onScreen) TeamAlerts.fetch();
 });

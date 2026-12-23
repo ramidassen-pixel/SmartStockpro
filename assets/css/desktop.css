@@ -131,6 +131,7 @@ html body { background:var(--bg); }
 .nh-actions { display:flex; align-items:center; gap:6px; }
 .nh-btn { font-size:12px; font-weight:700; color:var(--g); padding:6px 8px; border-radius:var(--r8); }
 .nh-alerts { display:flex; flex-wrap:wrap; gap:4px; padding:6px 8px; border-bottom:1px solid var(--bd); flex-shrink:0; }
+.nh-hint { flex-basis:100%; padding:2px 8px 4px; font-size:11.5px; line-height:1.45; color:var(--t2); }
 .nh-btn:hover { background:var(--gb); }
 .nh-close, .ni-dismiss { display:flex; align-items:center; justify-content:center; width:30px; height:30px; border-radius:var(--r8); color:var(--t3); }
 .nh-close svg, .ni-dismiss svg { transform:rotate(45deg); }
