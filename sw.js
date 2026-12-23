@@ -1,4 +1,4 @@
-﻿const CACHE = 'ssp-v6.67';
+﻿const CACHE = 'ssp-v6.68';
 const ASSETS = [
   './',
   'index.html',
@@ -67,8 +67,46 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== 'ssp-push').map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
+// Team activity pushed by the server (supabase/functions/team-push), also when the app is closed.
+// One alert only: if the app is on screen, or already told the person about it in the
+// background, it is left at that.
+self.addEventListener('push', e => {
+  let m = {};
+  try { m = e.data.json(); } catch (err) {}
+  e.waitUntil(showPush(m));
+});
+async function showPush(m) {
+  const tag = 'team-activity';
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const seen = await Promise.all(pages.map(p => askPage(p, m)));
+  // So the app doesn't ring for it again when it is opened
+  try { await (await caches.open('ssp-push')).put('push-last', new Response(JSON.stringify({ id: m.id, biz: m.biz }))); } catch (err) {}
+  const opts = { icon: 'pwa/icon-192.png', tag };
+  if (seen.includes(true)) {
+    // iPhones cancel the subscription of an app that shows nothing for a push: show it silently and take it away
+    const ua = self.navigator.userAgent;
+    if (!/applewebkit/i.test(ua) || /chrome|android/i.test(ua)) return;
+    await self.registration.showNotification(m.title || 'Team activity', { ...opts, tag: 'team-activity-quiet', body: m.body || '', silent: true });
+    (await self.registration.getNotifications({ tag: 'team-activity-quiet' })).forEach(n => n.close());
+    return;
+  }
+  // Add to an alert that is still waiting to be read
+  const waiting = (await self.registration.getNotifications({ tag })).reduce((n, x) => n + ((x.data && x.data.n) || 0), 0);
+  const n = (m.n || 1) + waiting;
+  await self.registration.showNotification((m.title || 'New team activity') + (n > 1 ? ' (+' + (n - 1) + ' more)' : ''),
+    { ...opts, body: m.body || '', renotify: true, vibrate: [200, 100, 200, 100, 400], data: { n } });
+}
+// Is this open page dealing with it, or has it already? (no answer = no)
+function askPage(page, m) {
+  return new Promise(done => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = ev => done(!!(ev.data && ev.data.seen));
+    setTimeout(() => done(false), 1000);
+    page.postMessage({ type: 'team-push', id: m.id, biz: m.biz }, [ch.port2]);
+  });
+}
 // Tapping a team-activity pop-up brings the app to the front
 self.addEventListener('notificationclick', e => {
   e.notification.close();

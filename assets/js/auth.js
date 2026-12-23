@@ -680,6 +680,7 @@ var Auth = {
     try { if (typeof Activity !== 'undefined') Activity.endSession(); } catch(e) {}
     try { if (typeof AuditLog !== 'undefined') AuditLog.record('LOGOUT', 'User logged out'); } catch(e) {}
     if (typeof SuperAdmin !== 'undefined') { SuperAdmin._isAdmin = null; SuperAdmin._data = null; }
+    try { TeamAlerts._dropPush(); } catch(e) {}   // no team alerts on a signed-out device
     var token = Auth._session && Auth._session.access_token;
     if (token) {
       // scope=local: sign out THIS device only (Supabase's default signs out every
