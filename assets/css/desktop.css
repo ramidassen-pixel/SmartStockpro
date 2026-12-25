@@ -29,13 +29,12 @@
 
 /* ── Dashboard chart card ───────────────────────────── */
 .trend-card { background:var(--bg2); border:1px solid var(--bd2); border-radius:var(--r16); padding:16px; margin:0 14px 12px; }
-.trend-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:10px; }
 .trend-title { font-size:13px; font-weight:700; color:var(--t1); display:flex; align-items:center; gap:8px; }
 .trend-title .ico { color:var(--g); }
 .trend-total { font-size:22px; font-weight:800; color:var(--t1); letter-spacing:-.02em; margin-top:4px; }
-.trend-chg { font-size:12px; font-weight:700; white-space:nowrap; padding:4px 10px; border-radius:99px; }
-.trend-chg.up { color:var(--ok); background:var(--okb); }
-.trend-chg.down { color:var(--er); background:var(--erb); }
+.trend-say { display:flex; gap:7px; margin-top:4px; font-size:13px; font-weight:600; line-height:1.4; color:var(--t2); }
+.trend-say.up { color:var(--ok); }
+.trend-say.down { color:var(--er); }
 .trend-seg { display:flex; gap:4px; padding:4px; margin-bottom:14px; background:var(--bg3); border-radius:var(--r12); }
 .trend-seg button { flex:1; min-height:36px; padding:0 6px; border:0; border-radius:var(--r10); background:none; color:var(--t2); font:700 12px var(--ff); cursor:pointer; transition:background .16s, color .16s; }
 .trend-seg button.on { background:var(--gb); color:var(--g); }
@@ -43,11 +42,21 @@
 .trend-svg { width:100%; height:auto; display:block; overflow:visible; }
 .trend-svg .grid { stroke:var(--bd2); stroke-width:1; }
 .trend-svg .axis { fill:var(--t3); font-size:11px; font-family:var(--ff); }
-.trend-svg .val { fill:var(--t2); font-size:10.5px; font-weight:700; font-family:var(--ff); }
-.trend-svg .line { stroke:var(--g); stroke-width:2.5; fill:none; stroke-linejoin:round; stroke-linecap:round; }
-.trend-svg .dot { fill:var(--bg2); stroke:var(--g); stroke-width:2.5; }
-.trend-svg .dot.today { fill:var(--g); }
-.trend-svg .hit { fill:transparent; cursor:default; }
+.trend-svg .val { paint-order:stroke; stroke:var(--bg2); stroke-width:5px; stroke-linejoin:round; pointer-events:none; fill:var(--t2); font-size:10.5px; font-weight:700; font-family:var(--ff); }
+.trend-svg .bar { fill:var(--g); fill-opacity:.42; transition:fill-opacity .16s; }
+@media (hover:hover) { .trend-svg g:hover > .bar { fill-opacity:.62; } }
+.trend-svg .bar.best { fill-opacity:1; }
+.trend-svg .avg { stroke:var(--t2); stroke-width:1.5; stroke-dasharray:6 4; pointer-events:none; }
+.trend-pick { cursor:pointer; outline:none; }
+.trend-pick[aria-pressed="true"] .bar { fill-opacity:1; stroke:var(--t1); stroke-width:2; }
+.trend-pick:focus-visible .hit { stroke:var(--g); stroke-width:1.5; }
+.trend-read { margin-top:8px; padding:9px 12px; border-radius:var(--r10); background:var(--bg3); font-size:12px; text-align:center; color:var(--t2); }
+.trend-read.on { font-size:14px; font-weight:700; line-height:1.07; color:var(--t1); }
+.trend-key { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:10px; font-size:12px; color:var(--t2); }
+.trend-key span { display:flex; align-items:center; gap:6px; }
+.trend-key .k-best { width:10px; height:10px; border-radius:3px; background:var(--g); }
+.trend-key .k-avg { width:16px; border-top:2px dashed var(--t2); }
+.trend-svg .hit { fill:transparent; }
 .sec-ico { display:inline-flex; vertical-align:-3px; margin-right:6px; color:var(--g); }
 
 /* ════════════════════════════════════════════════════
