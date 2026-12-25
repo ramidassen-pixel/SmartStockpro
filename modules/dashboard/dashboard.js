@@ -424,7 +424,7 @@ var Dashboard = {
       + '<div class="qa-grid" style="grid-template-columns:repeat(3,1fr)">'
       + '<div class="qa-btn" onclick="Sales.openNewSale()"><div class="qa-icon" style="background:var(--okb);color:var(--ok)">'+Icons.svg('cash',22)+'</div><div class="qa-label">New Sale</div></div>'
       + '<div class="qa-btn" onclick="Products.openAddModal()"><div class="qa-icon" style="background:var(--gb);color:var(--g)">'+Icons.svg('package',22)+'</div><div class="qa-label">Add Stock</div></div>'
-      + '<div class="qa-btn" onclick="Expenses.openAddModal()"><div class="qa-icon" style="background:var(--erb);color:var(--er)">'+Icons.svg('wallet',22)+'</div><div class="qa-label">Add Expense</div></div>'
+      + '<div class="qa-btn" onclick="Router.go(\'expenses\')"><div class="qa-icon" style="background:var(--erb);color:var(--er)">'+Icons.svg('wallet',22)+'</div><div class="qa-label">Expenses</div></div>'
       + '<div class="qa-btn" onclick="Router.go(\'suppliers\')"><div class="qa-icon" style="background:var(--wab);color:var(--wa)">'+Icons.svg('truck',22)+'</div><div class="qa-label">Suppliers</div></div>'
       + '<div class="qa-btn" onclick="Router.go(\'reports\')"><div class="qa-icon" style="background:var(--inb);color:var(--in)">'+Icons.svg('report-analytics',22)+'</div><div class="qa-label">Reports</div></div>'
       + '<div class="qa-btn" onclick="Router.go(\'ai\')"><div class="qa-icon" style="background:var(--gb);color:var(--g)">'+Icons.svg('robot',22)+'</div><div class="qa-label">AI Assistant</div></div>'

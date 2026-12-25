@@ -23,7 +23,8 @@ var Expenses = {
 
     // Regular expense rows
     var expRows = list.length ? list.map(function(e){
-      return '<div class="list-item">'
+      var auto = !!e.shipmentId, eid = Utils.esc(e.id);   // booked by a shipment: not edited by hand
+      return '<div class="list-item"'+(auto?'':' style="cursor:pointer" onclick="Expenses.openEditModal(\''+eid+'\')"')+'>'
         + '<div class="list-icon" style="background:var(--erb)">💸</div>'
         + '<div class="list-info">'
         + '<div class="list-name">'+Utils.esc(e.description||e.category)+'</div>'
@@ -31,7 +32,9 @@ var Expenses = {
         + '</div>'
         + '<div class="list-right">'
         + '<div class="list-val" style="color:var(--er)">'+Utils.cur(e.amount,cur)+'</div>'
-        + '<div class="list-actions"><button class="btn-danger btn-sm btn-icon" onclick="Expenses.del(\''+e.id+'\')">🗑</button></div>'
+        + '<div class="list-actions">'
+        + (auto?'':'<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Expenses.openEditModal(\''+eid+'\')" title="Edit" aria-label="Edit expense">✏️</button>')
+        + '<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Expenses.del(\''+eid+'\')" title="Delete" aria-label="Delete expense">🗑</button></div>'
         + '</div></div>';
     }).join('') : '<div class="empty" style="padding:20px"><div class="empty-icon">💸</div><div class="empty-title">No manual expenses yet</div></div>';
 
@@ -83,44 +86,78 @@ var Expenses = {
       + '</div>';
   },
 
-  // ── ADD EXPENSE ────────────────────────────────────────────────────────────
-  openAddModal: function() {
+  // ── ADD / EDIT EXPENSE ─────────────────────────────────────────────────────
+  CATS: ['Rent','Utilities','Salaries','Marketing','Maintenance','Transport','Insurance','Stock Purchase','Other'],
+  editId: null,
+
+  openAddModal: function() { this._openForm(null); },
+
+  openEditModal: function(id) {
+    var ex = DB.getExpenses().find(function(x){ return x.id === id; });
+    if (!ex) { Toast.show('That expense no longer exists','err'); this.render(); return; }
+    if (ex.shipmentId) { Toast.show('This was added automatically from a shipment, so it can’t be edited','err'); return; }
+    if (!DB.needOpenDay(ex.date)) return;
+    this._openForm(ex);
+  },
+
+  _openForm: function(ex) {
+    if (typeof Perms !== 'undefined' && !Perms.need('manage_expenses')) return;
+    this.editId = ex ? ex.id : null;
+    var e = ex || {};
+    // Keep a category or account that is no longer on the list, so editing never changes it silently
+    var cats = this.CATS.slice();
+    if (e.category && cats.indexOf(e.category) < 0) cats.unshift(e.category);
+    var accs = DB.getCashAccounts().map(function(a){ return { id: a.id, name: a.name }; });
+    var acc  = ex ? DB._acc(ex, ex.method || 'Cash') : DB.drawerAccount();
+    if (acc && !accs.some(function(a){ return a.id === acc; })) accs.unshift({ id: acc, name: DB.cashAccountName(acc) || acc });
+    var attr = function(v) { return Utils.esc(v).replace(/"/g, '&quot;'); };   // Utils.esc leaves quotes, e.g. 6" pipe
+    var opt = function(v, label, on) { return '<option value="'+attr(v)+'"'+(on?' selected':'')+'>'+Utils.esc(label)+'</option>'; };
     Modal.open({
-      title: 'Add Expense', barColor: 'var(--er)',
+      title: ex ? 'Edit Expense' : 'Add Expense', barColor: 'var(--er)',
       body: '<div class="form-row">'
           + '<div class="fg"><label class="fl">Category *</label>'
-          + '<select class="fi" id="ef-cat"><option>Rent</option><option>Utilities</option><option>Salaries</option><option>Marketing</option><option>Maintenance</option><option>Transport</option><option>Insurance</option><option>Stock Purchase</option><option>Other</option></select></div>'
+          + '<select class="fi" id="ef-cat">' + cats.map(function(c){ return opt(c, c, c === e.category); }).join('') + '</select></div>'
           + '<div class="fg"><label class="fl">Amount *</label>'
-          + '<input class="fi" id="ef-amt" type="number" step="0.01" placeholder="0.00"></div>'
+          + '<input class="fi" id="ef-amt" type="number" step="0.01" placeholder="0.00" value="'+attr(ex ? String(e.amount) : '')+'"></div>'
           + '</div>'
           + '<div class="fg"><label class="fl">Description</label>'
-          + '<input class="fi" id="ef-desc" placeholder="What was this for?"></div>'
+          + '<input class="fi" id="ef-desc" placeholder="What was this for?" value="'+attr(e.description)+'"></div>'
           + '<div class="form-row">'
           + '<div class="fg"><label class="fl">Date</label>'
-          + '<input class="fi" id="ef-date" type="date" value="'+Utils.today()+'"></div>'
+          + '<input class="fi" id="ef-date" type="date" value="'+attr(String(e.date || Utils.today()).slice(0, 10))+'"></div>'
           + '<div class="fg"><label class="fl">Recurring?</label>'
-          + '<select class="fi" id="ef-rec"><option value="0">No</option><option value="1">Yes — Monthly</option></select></div>'
+          + '<select class="fi" id="ef-rec">' + opt('0', 'No', !e.recurring) + opt('1', 'Yes — Monthly', !!e.recurring) + '</select></div>'
           + '</div>'
           + '<div class="fg"><label class="fl">Paid from</label>'
-          + '<select class="fi" id="ef-acc">' + DB.getCashAccounts().map(function(a){ return '<option value="'+Utils.esc(a.id)+'"'+(a.id===DB.drawerAccount()?' selected':'')+'>'+Utils.esc(a.name)+'</option>'; }).join('') + '</select></div>',
+          + '<select class="fi" id="ef-acc">' + accs.map(function(a){ return opt(a.id, a.name, a.id === acc); }).join('') + '</select></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
-            + '<button class="btn-primary" style="flex:1" onclick="Expenses.save()">💾 Save</button>',
+            + '<button class="btn-primary" style="flex:1" onclick="Expenses.save()">💾 ' + (ex ? 'Save changes' : 'Save') + '</button>',
     });
   },
 
   save: function() {
     var amt = parseFloat(Utils.val('ef-amt')||0);
     if (!amt) { Toast.show('Amount is required','err'); return; }
-    if (!DB.needOpenDay(Utils.val('ef-date') || Utils.today())) return;
-    DB.addExpense({
+    var data = {
       category: (Utils.get('ef-cat')||{value:'Other'}).value,
       description: Utils.val('ef-desc'),
       amount: amt,
       date: Utils.val('ef-date') || Utils.today(),
       recurring: !!parseInt(Utils.val('ef-rec')||'0'),
       account: (Utils.get('ef-acc')||{value:''}).value || DB.drawerAccount(),
-    });
-    Toast.show('Expense saved ✓','ok');
+    };
+    if (!DB.needOpenDay(data.date)) return;
+    if (this.editId) {
+      var id = this.editId, old = DB.getExpenses().find(function(x){ return x.id === id; });
+      // The day it is moving from must be open too (it may have been closed while the form was open)
+      if (old && !DB.needOpenDay(old.date)) return;
+      if (!DB.updateExpense(id, data)) { Toast.show('That expense was deleted on another device','err'); Modal.close(); this.render(); return; }
+      Toast.show('Expense updated ✓','ok');
+    } else {
+      DB.addExpense(data);
+      Toast.show('Expense saved ✓','ok');
+    }
+    this.editId = null;
     Modal.close();
     this.render();
   },

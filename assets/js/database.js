@@ -771,6 +771,12 @@ var DB = {
     this._push('biz_expenses', e.id, e);
     return e;
   },
+  updateExpense: function(id, data) {
+    var arr = this.get('expenses'), i = arr.findIndex(function(x){ return x.id===id; });
+    if (i < 0) return false;
+    arr[i] = Object.assign({}, arr[i], data); this.save(); this._push('biz_expenses', id, arr[i]);
+    return true;
+  },
   deleteExpense: function(id) {
     this._data.expenses = this.get('expenses').filter(function(x){ return x.id!==id; }); this.save();
     this._pushDelete('biz_expenses', id);
