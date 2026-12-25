@@ -46,12 +46,15 @@ var MorePage = {
           (typeof SuperAdmin !== 'undefined' && SuperAdmin._isAdmin === true)
             ? [{ icon:'shield-lock', label:'Platform Admin', desc:'All shops, users, plans & payments', bg:'var(--gb)', action:"Router.go('superadmin')", badge:'OWNER' }]
             : []
+        ).concat(StaffMode.active()
+          ? [{ icon:'lock', label:'Return to Admin', desc:'Needs the admin PIN', bg:'var(--gb)', action:'StaffMode.tap()' }]
+          : StaffMode.canSwitch() ? [{ icon:'users', label:'Switch User', desc:'Hand this device to a salesperson or data entry', bg:'var(--gb)', action:'StaffMode.tap()', badge:'NEW' }] : []
         ).concat([
           { icon:'settings', label:'Settings',           desc:'App configuration & profile',      bg:'var(--gb)',  action:"Router.go('settings')" },
-          { icon:'bell', label:'Notifications',      desc:'Team activity, stock & salary alerts',            bg:'var(--erb)', action:"Notifs.check();UI.toggleNotifPanel()" },
+          { icon:'bell', label:'Notifications',      desc:'Team activity, stock & salary alerts',            bg:'var(--erb)', admin:true, action:"Notifs.check();UI.toggleNotifPanel()" },
           { icon:'download', label:'Export Data',        desc:'Download backup as JSON',          bg:'var(--okb)', action:"Settings.exportData()", perm:['backup_database','export_reports'] },
           { icon:'moon', label:'Toggle Theme',       desc:'Switch dark / light mode',         bg:'var(--bg3)', action:"Settings.toggleTheme()" },
-          { icon:'logout', label:'Sign Out',           desc:'Log out of this account',          bg:'var(--erb)', action:"Auth.logout()", danger:true },
+          { icon:'logout', label:'Sign Out',           desc:'Log out of this account',          bg:'var(--erb)', action:"Auth.logout()", danger:true, admin:true },
         ])
       }
     ];
@@ -61,6 +64,7 @@ var MorePage = {
     sections.forEach(function(section) {
       section.items = section.items.filter(function(item) {
         if (typeof Perms === 'undefined' || !Auth.currentUser) return true;
+        if (item.admin && StaffMode.active()) return false;
         if (item.perm && !item.perm.some(function(k){ return Perms.can(k); })) return false;
         var m = /Router\.go\('([a-z]+)'\)/.exec(item.action || '');
         return !m || Perms.canPage(m[1]);

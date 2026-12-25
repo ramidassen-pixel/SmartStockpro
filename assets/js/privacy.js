@@ -15,6 +15,7 @@ var Privacy = {
   _awayAt: 0,
 
   masked: function() {
+    if (StaffMode.active()) return true;
     return this.hidden && typeof Auth !== 'undefined' && !!Auth.currentUser;
   },
 
@@ -47,6 +48,7 @@ var Privacy = {
   },
 
   _reveal: function() {
+    if (StaffMode.active()) return;
     this.hidden = false;
     this._lastActive = Date.now();
     if (typeof Modal !== 'undefined') Modal.close();
@@ -115,6 +117,7 @@ var Privacy = {
 
   // mode: 'pin' (enter PIN), 'create' (first time: make a PIN), 'password' (account password)
   openUnlock: function(mode) {
+    if (StaffMode.deny()) return;
     var self = this;
     this._bioSupported().then(function(ok) {
       var has = ok && !!self._bioId();

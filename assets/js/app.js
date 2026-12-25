@@ -2,7 +2,7 @@
 var UI = {
   toggleNotifPanel: function() {
     var p = Utils.get('notif-panel');
-    if (!p) return;
+    if (!p || StaffMode.deny()) return;
     if (p.classList.contains('hidden')) { Notifs.check(); p.classList.remove('hidden'); }
     else p.classList.add('hidden');
   },
@@ -50,7 +50,7 @@ var App = {
       if (av && user.name) av.textContent = user.name[0].toUpperCase();
       if (s.bizLogo && typeof Settings !== 'undefined') Settings._applyBizLogo(s.bizLogo);
       if (user.photo && typeof Settings !== 'undefined') Settings._applyUserPhoto(user.photo, user);
-      if (typeof Sidebar !== 'undefined') Sidebar.syncBrand();
+      StaffMode.paint();   // also redraws the side menu
       try { Notifs.check(); } catch(e2) {}
       try { TeamAlerts.fetch(); } catch(e4) {}   // bell + ringtone for what the team does
       if (typeof SuperAdmin !== 'undefined') { SuperAdmin._isAdmin = null; SuperAdmin.check(); }   // shows Platform Admin in More for the platform owner

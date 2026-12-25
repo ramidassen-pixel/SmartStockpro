@@ -91,8 +91,8 @@ var Locations = {
             + '<div class="list-info"><div class="list-name">'+Utils.esc(l.name)+'</div>'
             + '<div class="list-meta">'+(i===0?'Main location — stock not recorded elsewhere is here':Utils.num(tot[l.id].units)+' units')+'</div></div>'
             + '<div class="list-right"><div class="list-actions">'
-            + '<button class="btn-ghost btn-sm btn-icon" onclick="Locations.openEdit(\''+Utils.esc(l.id)+'\')">✏️</button>'
-            + (i>0?'<button class="btn-danger btn-sm btn-icon" onclick="Locations.remove(\''+Utils.esc(l.id)+'\')">🗑</button>':'')
+            + (StaffMode.active()?'':'<button class="btn-ghost btn-sm btn-icon" onclick="Locations.openEdit(\''+Utils.esc(l.id)+'\')">✏️</button>')
+            + (i>0&&!StaffMode.active()?'<button class="btn-danger btn-sm btn-icon" onclick="Locations.remove(\''+Utils.esc(l.id)+'\')">🗑</button>':'')
             + '</div></div></div>';
         }).join('')
       + '</div></div><div style="height:40px"></div>';
@@ -147,12 +147,14 @@ var Locations = {
   },
 
   setDefault: function(key, val) {
+    if (StaffMode.deny()) return;
     var o = {}; o[key] = val; DB.saveSettings(o);
     Toast.show('Saved ✓', 'ok');
   },
 
   // ── Add / rename / remove a location ────────────────────────────────────
   openEdit: function(id) {
+    if (StaffMode.deny()) return;
     var l = id ? DB.getLocations().find(function(x){ return x.id === id; }) : null;
     var n = DB.getLocations().length;
     var suggest = l ? l.name : 'Warehouse ' + n;
@@ -165,6 +167,7 @@ var Locations = {
     });
   },
   saveEdit: function(id) {
+    if (StaffMode.deny()) return;
     var name = (Utils.val('loc-name') || '').trim();
     if (!name) { Toast.show('Enter a name', 'err'); return; }
     var locs = DB.getLocations().map(function(x){ return Object.assign({}, x); });
@@ -177,6 +180,7 @@ var Locations = {
     Locations.render();
   },
   remove: function(id) {
+    if (StaffMode.deny()) return;
     var l = DB.getLocations().find(function(x){ return x.id === id; });
     if (!l) return;
     var holding = DB.getProducts().filter(function(p){ return (parseFloat((p.locQty||{})[id])||0) !== 0; });

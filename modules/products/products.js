@@ -724,6 +724,7 @@ var Products = {
   },
 
   deleteCategory(name) {
+    if (StaffMode.deny()) return;
     const inUse = DB.getProducts().some(p => p.category===name);
     if (inUse) { Toast.show('Cannot delete — products use this category','err'); return; }
     const cats = DB.getCategories().filter(c => c!==name);

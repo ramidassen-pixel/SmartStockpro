@@ -97,7 +97,7 @@ var GlobalSearch = {
     }
 
     // ── Suppliers ──
-    var suppliers = (DB.getSuppliers ? DB.getSuppliers() : []).filter(function(s){
+    var suppliers = (DB.getSuppliers && Perms.canPage('suppliers') ? DB.getSuppliers() : []).filter(function(s){
       return (s.name && s.name.toLowerCase().includes(query))
           || (s.phone && s.phone.toLowerCase().includes(query))
           || (s.contact && s.contact.toLowerCase().includes(query));

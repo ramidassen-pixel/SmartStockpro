@@ -76,7 +76,7 @@ var Sales = {
         + '<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Sales.printReceipt(\''+s.id+'\')" title="Print">🖨</button>'
         + payBtn
         + (Sales._canEdit() ? '<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Sales.openEdit(\''+s.id+'\')" title="Edit" aria-label="Edit invoice">✏️</button>' : '')
-        + '<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Sales.del(\''+s.id+'\')">🗑</button>'
+        + (StaffMode.active() ? '' : '<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Sales.del(\''+s.id+'\')">🗑</button>')
         + '</div></div></div>';
     }).join('');
 
@@ -96,7 +96,7 @@ var Sales = {
     // Privacy lock (same as the dashboard): the money totals show $•••• until unlocked
     var locked = typeof Privacy !== 'undefined' && Privacy.masked();
     function pm(val) { return locked ? cur + '••••' : Utils.cur(val, cur); }
-    var eyeBtn = (typeof Privacy !== 'undefined')
+    var eyeBtn = (typeof Privacy !== 'undefined' && !StaffMode.active())
       ? '<button class="pv-toggle'+(locked?'':' pv-on')+'" onclick="Privacy.toggle()" title="'+(locked?'Show figures':'Hide figures')+'" aria-label="'+(locked?'Show sales figures':'Hide sales figures')+'" aria-pressed="'+(!locked)+'">'
         + Icons.svg(locked?'eye-off':'eye',20) + '<span>'+(locked?'Show':'Hide')+'</span></button>'
       : '';
@@ -105,7 +105,7 @@ var Sales = {
       + '<div><div class="page-title">Sales</div><div class="page-sub">'+(fOn ? all.length+' of '+everything.length+' invoices' : all.length+' invoices total')+'</div></div>'
       + '<div class="page-actions">'
       + eyeBtn
-      + (all.length ? '<button class="btn-ghost btn-sm" onclick="Sales.toggleSelectMode()">'+(this._selMode?'Done':'☑ Select')+'</button>' : '')
+      + (all.length && !StaffMode.active() ? '<button class="btn-ghost btn-sm" onclick="Sales.toggleSelectMode()">'+(this._selMode?'Done':'☑ Select')+'</button>' : '')
       + '<button class="btn-primary btn-sm" onclick="Sales.openNewSale()">＋ New Sale</button></div>'
       + '</div>'
       + '<div class="sec"><div class="kpi-grid">'
@@ -322,6 +322,7 @@ var Sales = {
   _selMonth: '',
 
   toggleSelectMode: function() {
+    if (StaffMode.deny()) return;
     this._selMode = !this._selMode;
     this._sel = {}; this._selDay = ''; this._selMonth = '';
     this.render();
@@ -374,6 +375,7 @@ var Sales = {
   clearSel: function() { this._selDay = ''; this._selMonth = ''; this._setSel([]); },
 
   deleteSelected: function() {
+    if (StaffMode.deny()) return;
     var ids = Object.keys(this._sel);
     if (!ids.length) { Toast.show('Select at least one invoice first', 'warn'); return; }
     var cur = DB.getSettings().currency || '$';
@@ -392,6 +394,7 @@ var Sales = {
     });
   },
   _confirmBulkDelete: function(big) {
+    if (StaffMode.deny()) return;
     if (big && ((Utils.val('del-confirm') || '').trim().toUpperCase() !== 'DELETE')) {
       var e = Utils.get('del-err'); if (e) { e.textContent = 'Type DELETE to confirm.'; e.classList.remove('hidden'); }
       return;
@@ -675,7 +678,7 @@ var Sales = {
     }
 
     var defLoc = DB.hasLocations() ? Sales._loc() : null, defMain = DB._isMain(defLoc);
-    var who = (Auth.currentUser && Auth.currentUser.name) || 'Unknown';
+    var who = StaffMode.actor() || 'Unknown';
     DB.updateSale(id, {
       invoiceNo: invNo || old.invoiceNo, customer: custName, customerId: finalCustId || null, customerPhone: custPhone,
       items: items, subtotal: sub, discount: Math.round(disc.pct*100)/100, discountType: disc.type, discountValue: disc.value,
@@ -1205,7 +1208,7 @@ var Sales = {
         id: form.id, invoice_no: invNo, date: form.date, customer_id: finalCustId, customer_name: custName,
         customer_phone: custPhone, items: form.items, discount_type: disc.type, discount_value: disc.value,
         payment_method: method, amount_paid: _amtStr === '' ? null : (parseFloat(_amtStr)||0), notes: form.notes,
-        created_by_name: (Auth.currentUser && Auth.currentUser.name) || 'Unknown',
+        created_by_name: StaffMode.actor() || 'Unknown',
         scan: form.scan || undefined,
         location: _isMainLoc ? null : form.location,
         location_name: DB.locationName(form.location),
@@ -1274,9 +1277,10 @@ var Sales = {
   // "Sold by" choice on the sale form: the business's staff, the signed-in user picked by default
   _soldByField: function() {
     var list = DB.staffList(), me = DB.staffMe();
+    if (StaffMode.active()) list = [me];   // fixed to the employee using this device
     if (!list.length) return '';
     return '<div class="fg" style="margin-bottom:12px"><label class="fl">Sold by</label>'
-      + '<select class="fi" id="s-sold-by"><option value="">Not set</option>'
+      + '<select class="fi" id="s-sold-by">' + (StaffMode.active() ? '' : '<option value="">Not set</option>')
       + list.map(function(x){ return '<option' + (me && me.name === x.name ? ' selected' : '') + '>' + Utils.esc(x.name) + '</option>'; }).join('')
       + '</select></div>';
   },
@@ -1307,7 +1311,7 @@ var Sales = {
       payment:method, status:status,
       date:form.date, notes:form.notes,
       createdBy: (Auth.currentUser && Auth.currentUser.id) || null,
-      createdByName: (Auth.currentUser && Auth.currentUser.name) || 'Unknown',
+      createdByName: StaffMode.actor() || 'Unknown',
       soldBy: form.soldBy || '',
       soldById: form.soldBy ? ((DB.staffList().find(function(x){ return x.name === form.soldBy; }) || {}).id || null) : null,
       scan: form.scan ? Object.assign({ source: 'receipt_photo' }, form.scan) : undefined,
@@ -1515,6 +1519,7 @@ var Sales = {
   },
 
   del: function(id){
+    if (StaffMode.deny()) return;
     var ds=DB.getSales().find(function(x){ return x.id===id; });
     if (ds && !DB.needOpenDay(ds.date)) return;
     confirmDel('Delete this invoice?',function(){ DB.deleteSale(id); Toast.show('Deleted','warn'); Sales.render(); });

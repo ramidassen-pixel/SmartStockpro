@@ -7,11 +7,13 @@ var Router = {
 
   go: function(page){
     if (!PAGES.includes(page)) page = 'dashboard';
+    // Staff mode has no dashboard: Home is the section's own first page
+    if (page === 'dashboard') page = StaffMode.home();
     // Pages the owner has not given this team member (Team & Access → Access)
     if (typeof Perms !== 'undefined' && !Perms.canPage(page)) {
       try { Toast.show('You don’t have access to that page — ask the owner', 'err'); } catch(e) {}
       if (this.current && this.current !== page && Perms.canPage(this.current)) return;
-      page = 'dashboard';
+      page = StaffMode.home();
     }
     this.current = page;
     // Hide all pages
@@ -136,7 +138,7 @@ var BackNav = {
     var inApp = shell && shell.style.display !== 'none' && !shell.classList.contains('hidden');
     var cur = Router.current;
 
-    if (inApp && cur !== 'dashboard') {
+    if (inApp && cur !== StaffMode.home()) {
       var fromMore = BN_PAGES.indexOf(cur) < 0 && cur !== 'more';
       Router.go(fromMore ? 'more' : 'dashboard');
       this._armedExit = 0;
