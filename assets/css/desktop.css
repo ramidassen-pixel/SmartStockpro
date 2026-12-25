@@ -36,6 +36,10 @@
 .trend-chg { font-size:12px; font-weight:700; white-space:nowrap; padding:4px 10px; border-radius:99px; }
 .trend-chg.up { color:var(--ok); background:var(--okb); }
 .trend-chg.down { color:var(--er); background:var(--erb); }
+.trend-seg { display:flex; gap:4px; padding:4px; margin-bottom:14px; background:var(--bg3); border-radius:var(--r12); }
+.trend-seg button { flex:1; min-height:36px; padding:0 6px; border:0; border-radius:var(--r10); background:none; color:var(--t2); font:700 12px var(--ff); cursor:pointer; transition:background .16s, color .16s; }
+.trend-seg button.on { background:var(--gb); color:var(--g); }
+.trend-seg button:focus-visible { outline:2px solid var(--g); outline-offset:1px; }
 .trend-svg { width:100%; height:auto; display:block; overflow:visible; }
 .trend-svg .grid { stroke:var(--bd2); stroke-width:1; }
 .trend-svg .axis { fill:var(--t3); font-size:11px; font-family:var(--ff); }
