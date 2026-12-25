@@ -126,15 +126,17 @@ var Charts = {
     }).join('');
   },
 
-  /* ── SALES TREND (SVG area chart, dashboard) ─────────────────────────────
+  /* ── SALES TREND (SVG bar chart, dashboard) ─────────────────────────────
      Each period is a rolling window ending today, compared with the same
      length of time just before it. */
   trendPeriods: {
-    week:    { btn: 'Week',    title: 'last 7 days',    vs: 'vs last week' },
-    month:   { btn: 'Month',   title: 'last 30 days',   vs: 'vs month before' },
-    quarter: { btn: 'Quarter', title: 'last 13 weeks',  vs: 'vs quarter before' },
-    year:    { btn: 'Year',    title: 'last 12 months', vs: 'vs year before' }
+    week:    { btn: 'Week',    title: 'last 7 days',    before: 'the week before',     unit: 'day' },
+    month:   { btn: 'Month',   title: 'last 4 weeks',   before: 'the 4 weeks before',  unit: 'week' },
+    quarter: { btn: 'Quarter', title: 'last 13 weeks',  before: 'the 13 weeks before', unit: 'week' },
+    year:    { btn: 'Year',    title: 'last 12 months', before: 'the year before',     unit: 'month' }
   },
+
+  trendHint: 'Tap a bar to see its amount',
 
   // Points, total and % change for one period. Dates are 'YYYY-MM-DD' strings (as sales are saved).
   trendData: function(sales, period, today) {
@@ -157,17 +159,19 @@ var Charts = {
       prevStart = iso(y, m - 23, 1);
       prevEnd   = (y - 1) + today.slice(4);
     } else {
-      var count = { week: 7, month: 30, quarter: 13 }[period];
-      var size  = period === 'quarter' ? 7 : 1;
-      var every = { week: 1, month: 7, quarter: 3 }[period]; // how often the axis is labelled
+      var count = { week: 7, month: 4, quarter: 13 }[period];
+      var size  = period === 'week' ? 1 : 7;
+      var every = { week: 1, month: 1, quarter: 3 }[period]; // how often the axis is labelled
       for (i = count - 1; i >= 0; i--) {
         from = ago(i * size + size - 1);
         to   = ago(i * size);
+        var wd = DAYS[new Date(to + 'T00:00:00Z').getUTCDay()];
         points.push({
           from: from, to: to,
-          label: i === 0 ? 'Today' : i % every ? ''
-            : period === 'week' ? DAYS[new Date(to + 'T00:00:00Z').getUTCDay()] : nice(to),
-          tip: size > 1 ? nice(from) + ' – ' + nice(to) : nice(to)
+          label: period === 'month' ? (from.slice(5, 7) === to.slice(5, 7) ? +from.slice(8, 10) : nice(from)) + '–' + nice(to)
+            : i === 0 ? 'Today' : i % every ? ''
+            : period === 'week' ? wd : nice(to),
+          tip: size > 1 ? nice(from) + ' – ' + nice(to) : wd + ' ' + nice(to)
         });
       }
       prevStart = ago(count * size * 2 - 1);
@@ -187,17 +191,30 @@ var Charts = {
     });
     // No % when records don't cover the whole earlier period: it would overstate the growth
     var covered = first !== null && first <= prevStart;
+    // Average per bar, leaving out time before the business had any sales recorded
+    var active = points.filter(function(p) { return first !== null && p.to >= first; }).length;
     return {
       period: period, points: points, total: total, prev: prev,
+      avg: active > 1 && total > 0 ? total / active : null,
       change: covered && prev > 0 ? Math.round(((total - prev) / prev) * 100) : null
     };
+  },
+
+  // "You sold $156 less than the week before (16% down)"
+  trendSentence: function(data, money) {
+    if (data.change === null) return '';
+    var before = Charts.trendPeriods[data.period].before, diff = data.total - data.prev, pct = Math.abs(data.change);
+    if (Math.abs(diff) < 0.005) return 'You sold the same as ' + before;
+    return 'You sold ' + money(Math.abs(diff)) + (diff > 0 ? ' more' : ' less') + ' than ' + before
+      + ' (' + (pct < 1 ? 'less than 1' : pct) + '% ' + (diff > 0 ? 'up' : 'down') + ')';
   },
 
   salesTrend: function(sales, cur, showMoney, period) {
     cur = cur || '$';
     var data = Charts.trendData(sales, period, Utils.today());
     var info = Charts.trendPeriods[data.period];
-    var points = data.points, last = points.length - 1, chg = data.change;
+    var points = data.points, last = points.length - 1;
+    function money(v) { return Utils.cur(v, cur); }
 
     function compact(v) {
       if (v >= 1e6) return cur + (v / 1e6).toFixed(1) + 'M';
@@ -209,34 +226,43 @@ var Charts = {
     var W = narrow ? 340 : 640, H = narrow ? 190 : 210, padX = narrow ? 18 : 22, top = 30, bottom = 30;
     var vals = points.map(function(p) { return p.value; });
     var max = Math.max.apply(null, vals.concat([1])) * 1.12;
-    var step = (W - padX * 2) / last;
-    var pts = vals.map(function(v, i) {
-      return [padX + i * step, top + (H - top - bottom) * (1 - v / max)];
-    });
-    // Too many points to label them all: show the best one, and the latest if there is room
+    var step = (W - padX * 2) / points.length;
+    var barW = Math.min(narrow ? 24 : 34, step * 0.68);
+    var base = H - bottom;
+    // Too many bars to label them all: show the best one, and the latest if there is room
     var peak = vals.indexOf(Math.max.apply(null, vals));
+    var hasPeak = vals[peak] > 0;
     var labelAll = step >= 40;
     function showVal(i) { return labelAll || i === peak || (i === last && (last - peak) * step >= 44); }
-    var showDots = step >= 20;
 
-    var line = pts.map(function(p, i){ return (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' ');
-    var base = H - bottom;
-    var area = line + ' L' + pts[last][0].toFixed(1) + ' ' + base + ' L' + pts[0][0].toFixed(1) + ' ' + base + ' Z';
-    var grid = [0, 0.5, 1].map(function(f){
-      var y = (top + (H - top - bottom) * f).toFixed(1);
-      return '<line class="grid" x1="0" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke-dasharray="' + (f === 1 ? '0' : '3 5') + '"/>';
-    }).join('');
-    var marks = pts.map(function(p, i) {
-      var x = p[0].toFixed(1), now = i === last;
-      return '<g><title>' + points[i].tip + ': ' + (showMoney ? Utils.cur(vals[i], cur) : 'hidden') + '</title>'
-        + '<rect class="hit" x="' + (p[0] - step / 2).toFixed(1) + '" y="0" width="' + step.toFixed(1) + '" height="' + H + '"/>'
-        + (showMoney && vals[i] > 0 && showVal(i) ? '<text class="val" x="' + x + '" y="' + (p[1] - 10).toFixed(1) + '" text-anchor="middle">' + compact(vals[i]) + '</text>' : '')
-        + (showDots || now || (i === peak && vals[i] > 0) ? '<circle class="dot' + (now ? ' today' : '') + '" cx="' + x + '" cy="' + p[1].toFixed(1) + '" r="' + (now ? 5 : 4) + '"/>' : '')
+    var axis = '<line class="grid" x1="0" x2="' + W + '" y1="' + base + '" y2="' + base + '"/>';
+    var avgY = data.avg === null ? 0 : (base - (base - top) * data.avg / max).toFixed(1);
+    var avgLine = data.avg === null ? '' : '<line class="avg" x1="0" x2="' + W + '" y1="' + avgY + '" y2="' + avgY + '"/>';
+    var amounts = ''; // drawn last, so the average line never crosses them out
+    var marks = vals.map(function(v, i) {
+      var cx = padX + (i + 0.5) * step, x = cx.toFixed(1), now = i === last;
+      var h = v > 0 ? Math.max(3, (base - top) * v / max) : 0;
+      var r = Math.min(4, barW / 2, h), y = base - h, left = cx - barW / 2;
+      if (showMoney && v > 0 && showVal(i)) amounts += '<text class="val" x="' + x + '" y="' + (y - 7).toFixed(1) + '" text-anchor="middle">' + compact(v) + '</text>';
+      // Rounded top, square on the baseline
+      var bar = h ? '<path class="bar' + (i === peak ? ' best' : '') + '" d="M' + left.toFixed(1) + ' ' + base + 'V' + (y + r).toFixed(1)
+        + 'q0 ' + -r + ' ' + r + ' ' + -r + 'h' + (barW - r * 2).toFixed(1) + 'q' + r + ' 0 ' + r + ' ' + r + 'V' + base + 'z"/>' : '';
+      var tip = Utils.esc(points[i].tip + ': ' + (showMoney ? money(v) : 'amount hidden'));
+      return '<g class="trend-pick" role="button" tabindex="0" aria-pressed="false" aria-label="' + tip + '" data-tip="' + tip + '"'
+        + ' onclick="Dashboard.pickTrend(this)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();Dashboard.pickTrend(this)}">'
+        + '<title>' + tip + '</title>'
+        + '<rect class="hit" x="' + (cx - step / 2).toFixed(1) + '" y="0" width="' + step.toFixed(1) + '" height="' + H + '"/>'
+        + bar
         + (points[i].label ? '<text class="axis" x="' + x + '" y="' + (H - 8) + '" text-anchor="middle"' + (now ? ' style="fill:var(--g);font-weight:700"' : '') + '>' + points[i].label + '</text>' : '')
         + '</g>';
     }).join('');
-    var badge = chg === null ? ''
-      : '<span class="trend-chg ' + (chg >= 0 ? 'up' : 'down') + '">' + (chg >= 0 ? '▲ ' : '▼ ') + Math.abs(chg) + '% ' + info.vs + '</span>';
+    var key = '<div class="trend-key">'
+      + (hasPeak ? '<span><i class="k-best"></i>Best ' + info.unit + ': ' + points[peak].tip + '</span>' : '')
+      + (data.avg === null ? '' : '<span><i class="k-avg"></i>Average ' + info.unit + (showMoney ? ': ' + money(data.avg) : '') + '</span>')
+      + '</div>';
+    var words = showMoney ? Charts.trendSentence(data, money) : '';
+    var way = data.total > data.prev ? 'up' : data.total < data.prev ? 'down' : '';
+    var say = words ? '<div class="trend-say ' + way + '">' + (way ? '<span aria-hidden="true">' + (way === 'up' ? '▲' : '▼') + '</span>' : '') + words + '</div>' : '';
     var filter = '<div class="trend-seg" role="group" aria-label="Sales chart period">'
       + Object.keys(Charts.trendPeriods).map(function(k) {
         var on = k === data.period;
@@ -245,19 +271,18 @@ var Charts = {
 
     return '<div class="trend-card" id="dash-trend">'
       + filter
-      + '<div class="trend-head"><div>'
-      + '<div class="trend-title">' + Icons.svg('chart-line', 18) + 'Sales — ' + info.title + '</div>'
-      + '<div class="trend-total">' + (showMoney ? Utils.cur(data.total, cur) : '— — —') + '</div>'
-      + '</div>' + (showMoney ? badge : '') + '</div>'
-      + '<svg class="trend-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Sales for the ' + info.title + '">'
-      + '<defs><linearGradient id="trendFill" x1="0" x2="0" y1="0" y2="1">'
-      + '<stop offset="0%" style="stop-color:var(--g);stop-opacity:.32"/><stop offset="100%" style="stop-color:var(--g);stop-opacity:0"/>'
-      + '</linearGradient></defs>'
-      + grid
-      + '<path d="' + area + '" fill="url(#trendFill)"/>'
-      + '<path class="line" d="' + line + '"/>'
+      + '<div class="trend-title">' + Icons.svg('chart-bar', 18) + 'Sales — ' + info.title + '</div>'
+      + '<div class="trend-total">' + (showMoney ? money(data.total) : '— — —') + '</div>'
+      + say
+      + '<svg class="trend-svg" viewBox="0 0 ' + W + ' ' + H + '" role="group" aria-label="Sales for the ' + info.title + '">'
+      + axis
       + marks
-      + '</svg></div>';
+      + avgLine
+      + amounts
+      + '</svg>'
+      + (showMoney && hasPeak ? '<div class="trend-read" aria-live="polite">' + Charts.trendHint + '</div>' : '')
+      + key
+      + '</div>';
   },
 
   /* ── PROFIT TREND (7-day sparkline) ──────────────────────────────────── */

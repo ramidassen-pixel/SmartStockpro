@@ -476,6 +476,16 @@ var Dashboard = {
     if (btn) btn.focus({ preventScroll: true });
   },
 
+  // Tap a bar to read its amount; tap it again to clear
+  pickTrend: function(bar) {
+    var read = document.querySelector('#dash-trend .trend-read');
+    if (!read) return;
+    var on = bar.getAttribute('aria-pressed') !== 'true';
+    document.querySelectorAll('#dash-trend .trend-pick').forEach(function(g) { g.setAttribute('aria-pressed', String(on && g === bar)); });
+    read.textContent = on ? bar.getAttribute('data-tip') : Charts.trendHint;
+    read.classList.toggle('on', on);
+  },
+
   // Re-draw when the window crosses the phone/desktop width (chart size + layout)
   _watchResize: (function() {
     var narrow = (window.innerWidth || 1024) < 640, t;
