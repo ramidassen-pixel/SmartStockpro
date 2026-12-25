@@ -11,7 +11,7 @@
    Payment record fields: account (id of a cash account), payRef (transaction number). An old sale
    without a payment record keeps both on the sale itself. */
 var SalesMethods = {
-  sel: '',   // open method: cash | momo | bank | credit | other ('' = all sales)
+  sel: '',   // open method: cash | momo | bank | the id of an added method | credit | other ('' = all sales)
   acc: '',   // one provider of that method ('' = all)
 
   METHODS: {
@@ -22,8 +22,25 @@ var SalesMethods = {
     other:  { name: 'Method not set', icon: '❔', c: 'var(--t2)' },   // money saved with the method "Credit"
   },
 
-  // cash | momo | bank, or null when the method says nothing about how money came in
+  CUSTOM_ICON: '💳',
+  CUSTOM_COLORS: ['#0E9AA7', '#8E5BD6', '#C2558B', '#7A8B2E', '#B8692E', '#4C7FB8'],
+  // Name, icon and colour of one method
+  meta: function(key) {
+    if (this.METHODS[key]) return this.METHODS[key];
+    var list = DB.payMethods(), i = list.findIndex(function(m) { return m.id === key; });
+    return { name: i < 0 ? 'Other' : list[i].name, icon: this.CUSTOM_ICON, c: this.CUSTOM_COLORS[Math.max(i, 0) % this.CUSTOM_COLORS.length] };
+  },
+  keys: function() { return ['cash', 'momo', 'bank'].concat(DB.payMethods().map(function(m) { return m.id; }), 'credit', 'other'); },
+  // Still offered for new sales?
+  isOn: function(key) {
+    if (key === 'other') return false;
+    var m = DB.payMethods().find(function(x) { return x.id === key; });
+    return m ? !m.off : !PayMethods.isOff(this.meta(key).name);
+  },
+
+  // cash | momo | bank | the id of an added method, or null when the method says nothing about how money came in
   typeOf: function(method) {
+    var own = DB.payMethod(method); if (own) return own.id;
     var id = DB.accountForMethod(method);
     if (!id) return null;
     var m = String(method || 'Cash').toLowerCase();
@@ -43,7 +60,7 @@ var SalesMethods = {
       amount = self._r2(amount);
       if (!amount || (range && !(date >= range[0] && date <= range[1]))) return;
       out.push({ key: key, sale: s, date: date, at: at || '', amount: amount, debt: !!debt,
-        account: key === 'credit' || key === 'other' ? '' : DB._acc(rec, method), ref: (rec && rec.payRef) || '' });
+        account: key === 'credit' || key === 'other' ? '' : DB._saleAcc(rec, method), ref: (rec && rec.payRef) || '' });
     }
     DB.getSales().forEach(function(s) {
       if (keep && !keep(s)) return;
@@ -87,11 +104,13 @@ var SalesMethods = {
 
   cards: function(all, pm) {
     var self = this;
-    return '<div class="sec"><div class="pm-grid" role="group" aria-label="Payment methods">' + Object.keys(this.METHODS).map(function(k) {
-      var m = self.METHODS[k], list = all.filter(function(l) { return l.key === k; }), on = self.sel === k;
-      if (k === 'other' && !list.length && !on) return '';
+    return '<div class="sec"><div class="pm-bar"><span>By payment method</span>'
+      + (PayMethods.canManage() ? '<button class="btn-ghost btn-sm" onclick="PayMethods.open()">⚙ Payment methods</button>' : '') + '</div>'
+      + '<div class="pm-grid" role="group" aria-label="Payment methods">' + this.keys().map(function(k) {
+      var m = self.meta(k), list = all.filter(function(l) { return l.key === k; }), on = self.sel === k;
+      if (!list.length && !on && !self.isOn(k)) return '';
       return '<button class="pm-card' + (on ? ' on' : '') + '" style="--kc:' + m.c + '" aria-pressed="' + on + '" onclick="SalesMethods.pick(\'' + k + '\')">'
-        + '<span class="pm-name"><span aria-hidden="true">' + m.icon + '</span> ' + m.name + '</span>'
+        + '<span class="pm-name"><span aria-hidden="true">' + m.icon + '</span> ' + Utils.esc(m.name) + '</span>'
         + '<span class="pm-val">' + pm(self.sum(list)) + '</span>'
         + '<span class="pm-sub">' + self._count(k, list.length) + (k === 'credit' ? ' still owed' : '') + '</span></button>';
     }).join('') + '</div></div>';
@@ -105,7 +124,7 @@ var SalesMethods = {
   },
   // Provider chips and the payments of the open method
   panel: function(all, pm, cur) {
-    var self = this, m = this.METHODS[this.sel], list = all.filter(function(l) { return l.key === self.sel; });
+    var self = this, m = this.meta(this.sel), list = all.filter(function(l) { return l.key === self.sel; });
     var ids = this._accounts(list);
     var chips = ids.length > 1
       ? '<div class="chips">' + [''].concat(ids).map(function(id) {
@@ -131,19 +150,31 @@ var SalesMethods = {
         }).join('') + '</div>'
         + (more > 0 ? '<button class="btn-ghost btn-full" style="margin-top:12px" onclick="Sales.showMore()">Show more (' + more + ' more)</button>' : '')
       : '<div class="empty"><div class="empty-icon">' + m.icon + '</div><div class="empty-title">'
-        + (this.sel === 'credit' ? 'Nothing owed' : 'No ' + m.name + ' payments') + ' for ' + Utils.esc(Sales._dateLabel(Sales.f)) + '</div>'
+        + (this.sel === 'credit' ? 'Nothing owed' : 'No ' + Utils.esc(m.name) + ' payments') + ' for ' + Utils.esc(Sales._dateLabel(Sales.f)) + '</div>'
         + '<div class="empty-sub">Try other dates, or go back to all sales</div></div>';
     return chips
-      + '<div class="pm-head"><span><b>' + m.name + (this.acc ? ' · ' + Utils.esc(DB.cashAccountName(this.acc)) : '') + '</b> · '
+      + '<div class="pm-head"><span><b>' + Utils.esc(m.name) + (this.acc ? ' · ' + Utils.esc(DB.cashAccountName(this.acc)) : '') + '</b> · '
       + this._count(this.sel, rows.length) + ' · ' + pm(this.sum(rows)) + '</span>'
       + '<button class="btn-ghost btn-sm" onclick="SalesMethods.pick(\'' + this.sel + '\')">✕ All sales</button></div>'
       + '<div class="sec">' + body + '</div>';
   },
 
-  // ── FORM FIELDS (prefix: s = sale form, pb = Pay Balance) ──────────────────
+  // ── FORM FIELDS (prefix: s = sale form, pb = Pay Balance, cv = quotation to invoice) ──
+  // <option>s of the methods on offer
+  options: function(credit) {
+    var self = this;
+    return this.keys().filter(function(k) { return self.isOn(k) && (credit || k !== 'credit'); })
+      .map(function(k) { return '<option>' + Utils.esc(self.meta(k).name) + '</option>'; }).join('');
+  },
+  // Select a method, also one that is turned off now (an old sale being edited)
+  choose: function(p, method) {
+    var me = Utils.get(p + '-method'), name = DB.methodName(method); if (!me) return;
+    if (![].some.call(me.options, function(o) { return o.value === name; })) me.add(new Option(name, name));
+    me.value = name;
+  },
   fields: function(p) {
     return '<div id="' + p + '-payx" class="hidden"><div class="form-row" style="margin-bottom:4px">'
-      + '<div class="fg" style="margin:0"><label class="fl" for="' + p + '-acc">Received in</label><select class="fi" id="' + p + '-acc"></select></div>'
+      + '<div class="fg" id="' + p + '-accbox" style="margin:0"><label class="fl" for="' + p + '-acc">Received in</label><select class="fi" id="' + p + '-acc"></select></div>'
       + '<div class="fg" style="margin:0"><label class="fl" for="' + p + '-ref">Transaction number (optional)</label>'
       + '<input class="fi" id="' + p + '-ref" maxlength="60" autocomplete="off" placeholder="From the SMS or bank slip" oninput="SalesMethods.checkRef(\'' + p + '\')"></div>'
       + '</div><div id="' + p + '-payhint" style="font-size:11px;color:var(--t3);margin-bottom:10px;line-height:1.4"></div></div>';
@@ -151,19 +182,28 @@ var SalesMethods = {
   // Call after the method changes (also when it is set by code). rec: a saved payment to show
   sync: function(p, rec) {
     var box = Utils.get(p + '-payx'), me = Utils.get(p + '-method'); if (!box || !me) return;
-    var type = this.typeOf(me.value), show = type === 'momo' || type === 'bank';
+    var type = this.typeOf(me.value), own = DB.payMethod(me.value), show = type === 'momo' || type === 'bank' || !!(own && own.ref);
+    // An added method always goes to its own account; a payment being edited stays where it was put
+    if (rec) this._keep = { p: p, type: type, account: rec.account || null };
+    Utils.get(p + '-accbox').classList.toggle('hidden', !!own);
     box.classList.toggle('hidden', !show);
     if (rec) Utils.get(p + '-ref').value = rec.payRef || '';
     if (!show) return;
+    if (own) { this.checkRef(p); return; }
     var sel = Utils.get(p + '-acc'), want = rec ? DB._acc(rec, me.value) : sel.value;
     var accs = DB.getCashAccounts().filter(function(a) { return a.type === type || (rec && a.id === rec.account); });
     sel.innerHTML = accs.map(function(a) { return '<option value="' + Utils.esc(a.id) + '">' + Utils.esc(a.name) + '</option>'; }).join('');
     if (accs.some(function(a) { return a.id === want; })) sel.value = want;
     this.checkRef(p);
   },
+  _keep: null,
   // What the form says, ready to save on a payment. Cash and Credit have neither.
   read: function(p) {
-    var me = Utils.get(p + '-method'), type = this.typeOf(me && me.value);
+    var me = Utils.get(p + '-method'), type = this.typeOf(me && me.value), own = DB.payMethod(me && me.value);
+    if (own) {
+      var k = this._keep, same = k && k.p === p && k.type === type && p === 's' && Sales._editId;
+      return { account: (same && k.account) || DB._saleAcc(null, own.name), payRef: (Utils.val(p + '-ref') || '').trim() };
+    }
     if (type !== 'momo' && type !== 'bank') return { account: null, payRef: '' };
     return { account: Utils.val(p + '-acc') || null, payRef: (Utils.val(p + '-ref') || '').trim() };
   },
@@ -181,11 +221,11 @@ var SalesMethods = {
     el.style.color = used ? 'var(--wa)' : 'var(--t3)';
     el.textContent = used
       ? '⚠ This transaction number is already on invoice ' + Sales.no(used) + ' (' + (used.customer || 'Walk-in') + '). Check it before saving.'
-      : Utils.get(p + '-acc').options.length < 2 ? 'To choose between providers (Orange Money, Lonestar, a second bank), add them on the Cash Accounts page.' : '';
+      : !DB.payMethod(Utils.val(p + '-method')) && Utils.get(p + '-acc').options.length < 2 ? 'To choose between providers (Orange Money, Lonestar, a second bank), add them on the Cash Accounts page.' : '';
   },
   // "Mobile Money · Orange Money · Ref 123" for one payment
   label: function(rec, method) {
-    var type = this.typeOf(method), out = [method || 'Cash'];
+    var type = this.typeOf(method), out = [DB.methodName(method)];
     if (rec && rec.account && (type === 'momo' || type === 'bank')) {
       var n = DB.cashAccountName(rec.account);
       if (n !== out[0]) out.push(n);
@@ -208,9 +248,9 @@ var SalesMethods = {
   },
   html: function(all, rows, status) {
     var self = this, E = Utils.esc, s = DB.getSettings(), cur = s.currency || '$', biz = s.bizName || 'SmartStock Pro';
-    var key = this.sel, m = this.METHODS[key], credit = key === 'credit';
+    var key = this.sel, m = key ? this.meta(key) : null, credit = key === 'credit';
     var money = function(v) { return Utils.cur(v, cur); };
-    var ids = key && !credit ? this._accounts(rows) : [], refs = !key || key === 'momo' || key === 'bank';
+    var ids = key && !credit ? this._accounts(rows) : [], refs = !key || key === 'momo' || key === 'bank' || rows.some(function(l) { return l.ref; });
     var f = Sales.f, only = [];
     if (this.acc) only.push('Received in ' + DB.cashAccountName(this.acc));
     if (status) only.push(status + ' invoices only');
@@ -229,7 +269,7 @@ var SalesMethods = {
 
     var body = rows.slice().reverse().map(function(l, i) {
       var x = l.sale, c = [i + 1, Utils.date(l.date), E(Sales.no(x)), E(x.customer || 'Walk-in') + (l.debt ? '<span class="sub">Debt payment</span>' : ''), E(DB.soldBy(x) || x.createdByName || '')];
-      if (!key) c.push(E(self.METHODS[l.key].name));
+      if (!key) c.push(E(self.meta(l.key).name));
       if (ids.length > 1 && !self.acc) c.push(E(l.account ? DB.cashAccountName(l.account) : ''));
       if (refs) c.push(E(l.ref));
       if (credit) c.push(money(x.total), money(x.amountPaid || 0));
@@ -240,7 +280,7 @@ var SalesMethods = {
     // Totals per method, or per provider of one method
     var part = function(name, list, k) { return list.length ? '<tr><td>' + E(name) + '</td><td class="r">' + self._count(k, list.length) + '</td><td class="r amt">' + money(self.sum(list)) + '</td></tr>' : ''; };
     var split = !key
-      ? ['cash', 'momo', 'bank', 'other'].map(function(k) { return part(self.METHODS[k].name, rows.filter(function(l) { return l.key === k; }), k); }).join('')
+      ? this.keys().filter(function(k) { return k !== 'credit'; }).map(function(k) { return part(self.meta(k).name, rows.filter(function(l) { return l.key === k; }), k); }).join('')
       : ids.length > 1 && !this.acc ? ids.map(function(id) { return part(DB.cashAccountName(id), rows.filter(function(l) { return l.account === id; }), key); }).join('') : '';
     var owed = !key ? part('Still owed on credit (not in the total)', all.filter(function(l) { return l.key === 'credit'; }), 'credit') : '';
     var title = !key ? 'Payments received' : credit ? 'Credit still owed' : m.name + ' payments';

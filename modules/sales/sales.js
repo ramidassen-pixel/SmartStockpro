@@ -518,7 +518,7 @@ var Sales = {
         + '</div></div>'
         + '<div class="fg" style="margin:0"><label class="fl">Payment Method</label>'
         + '<select class="fi" id="s-method" onchange="SalesMethods.sync(\'s\');Sales.updateTotals()">'
-        + '<option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option><option>Credit</option>'
+        + SalesMethods.options(true)
         + '</select></div>'
         + '</div>'
         + SalesMethods.fields('s')
@@ -601,7 +601,7 @@ var Sales = {
     var dVal = s.discountValue != null ? s.discountValue : (s.discount || 0);
     set('s-disc-type', dType);
     set('s-disc', parseFloat(dVal) > 0 ? dVal : '');
-    set('s-method', s.payment || 'Cash');
+    SalesMethods.choose('s', s.payment);
     SalesMethods.sync('s', DB.getPaymentsForSale(s.id).find(function(p){ return p.note === 'Initial payment'; }) || s);
     if (Utils.get('s-sold-by')) set('s-sold-by', DB.soldBy(s) || '');
     // Fully paid stays "full payment" (it follows the new total); otherwise show what was paid
@@ -1141,7 +1141,7 @@ var Sales = {
     var sc      = {Paid:'var(--ok)',Partial:'var(--wa)',Credit:'var(--er)'}[status];
     var showPartial = paidRaw>0 && balance>0;
     var noteHtml = paidRaw>0 && method==='Credit'
-      ? '<div style="font-size:11px;color:var(--wa);margin-top:8px;font-weight:600;line-height:1.4">⚠ Choose how the '+Utils.cur(paid,cur)+' was paid (Cash, Mobile Money or Bank Transfer). The rest is still recorded as owed.</div>'
+      ? '<div style="font-size:11px;color:var(--wa);margin-top:8px;font-weight:600;line-height:1.4">⚠ Choose how the '+Utils.cur(paid,cur)+' was paid (Cash, Mobile Money or another method). The rest is still recorded as owed.</div>'
       : paidRaw<=0 && method!=='Credit'
       ? '<div style="font-size:11px;color:var(--ok);margin-top:8px;font-weight:600">✓ Full payment assumed on save</div>' : '';
     var progressHtml = showPartial
@@ -1435,7 +1435,7 @@ var Sales = {
       title:'Invoice '+Utils.esc(Sales.no(s)), sub:Utils.date(s.date), barColor:barColor,
       body: '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:14px;margin-bottom:12px">'
           + '<div style="font-size:16px;font-weight:800;color:var(--t1);margin-bottom:3px">'+Utils.esc(s.customer||'Walk-in')+'</div>'
-          + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+Utils.esc(Sales.no(s))+' · '+Utils.date(s.date)+' · '+(s.payment||'Cash')+(s.customerPhone?' · '+Utils.esc(s.customerPhone):'')+'</div>'
+          + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+Utils.esc(Sales.no(s))+' · '+Utils.date(s.date)+' · '+Utils.esc(DB.methodName(s.payment))+(s.customerPhone?' · '+Utils.esc(s.customerPhone):'')+'</div>'
           + ((DB.soldBy(s) || s.createdByName) ? '<div style="font-size:11px;color:var(--t3);margin-top:3px">'
               + (DB.soldBy(s) ? 'Sold by <b style="color:var(--t2)">'+Utils.esc(DB.soldBy(s))+'</b>' : '')
               + (s.createdByName && s.createdByName !== DB.soldBy(s) ? (DB.soldBy(s) ? ' · ' : '')+'Entered by '+Utils.esc(s.createdByName) : '')
@@ -1499,7 +1499,7 @@ var Sales = {
           + '</div>'
           + '<div class="fg"><label class="fl">Amount Paying Now *</label>'
           + '<input class="fi" id="pb-amount" type="number" value="'+bal.toFixed(2)+'" min="0.01" max="'+bal.toFixed(2)+'" step="0.01" style="font-size:18px;font-weight:800;color:var(--ok)" oninput="Sales.updateBalancePreview(\''+id+'\',this.value)"></div>'
-          + '<div class="fg"><label class="fl">Payment Method</label><select class="fi" id="pb-method" onchange="SalesMethods.sync(\'pb\')"><option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option></select></div>'
+          + '<div class="fg"><label class="fl">Payment Method</label><select class="fi" id="pb-method" onchange="SalesMethods.sync(\'pb\')">'+SalesMethods.options()+'</select></div>'
           + SalesMethods.fields('pb')
           + '<div class="fg"><label class="fl">Note (optional)</label><input class="fi" id="pb-note" placeholder="e.g. Balance payment"></div>'
           + '<div id="pb-preview"></div>',
@@ -1634,7 +1634,7 @@ var Sales = {
     msg += '💰 *TOTAL: ' + Utils.cur(s.total,cur) + '*' + nl;
     msg += '✅ ' + (s.status||'Paid');
     if (parseFloat(s.balance)>0) msg += nl + '⚠️ Balance: ' + Utils.cur(s.balance,cur);
-    msg += nl + '💳 ' + (s.payment||'Cash');
+    msg += nl + '💳 ' + DB.methodName(s.payment);
     msg += nl + nl + 'Thank you! 🙏';
     if (bizPhone) msg += nl + '📞 ' + bizPhone;
 
@@ -1783,7 +1783,7 @@ var Sales = {
       +'<div class="doc-title">Invoice</div>'
       +'<div class="doc-num">'+Utils.esc(Sales.no(s))+'</div>'
       +'<div class="doc-num" style="font-size:11px;font-weight:400">Date: '+Utils.date(s.date)+'</div>'
-      +'<div class="doc-num" style="font-size:11px;font-weight:400">Payment: '+(s.payment||'Cash')+'</div>'
+      +'<div class="doc-num" style="font-size:11px;font-weight:400">Payment: '+Utils.esc(DB.methodName(s.payment))+'</div>'
       +'<div style="margin-top:8px"><span class="doc-status" style="color:'+statusColor+';border-color:'+statusColor+';">'+(s.status||'Paid').toUpperCase()+'</span></div>'
       +'</div></div>'
 
@@ -1800,7 +1800,7 @@ var Sales = {
       +'<h3>Invoice Details</h3>'
       +'<p>Invoice No: <strong>'+Utils.esc(Sales.no(s))+'</strong><br>'
       +'Date: <strong>'+Utils.date(s.date)+'</strong><br>'
-      +'Payment: <strong>'+(s.payment||'Cash')+'</strong><br>'
+      +'Payment: <strong>'+Utils.esc(DB.methodName(s.payment))+'</strong><br>'
       +'Prepared by: <strong>'+Utils.esc(bizName)+'</strong><br>'
       +'Generated: '+now.toLocaleDateString()
       +'</p></div>'
@@ -1827,7 +1827,7 @@ var Sales = {
       +(discAmt>0 ? '<div class="totals-row"><span>'+Sales.discLabel(s)+'</span><span>−'+Utils.cur(discAmt,cur)+'</span></div>' : '')
       +'<div class="totals-row"><span>Subtotal</span><span>'+Utils.cur(total,cur)+'</span></div>'
       +'<div class="totals-row grand"><span>TOTAL</span><span>'+Utils.cur(total,cur)+'</span></div>'
-      +'<div class="paid-row"><span>Paid ('+Utils.esc(s.payment||'Cash')+')</span><span>'+Utils.cur(amtPaid,cur)+'</span></div>'
+      +'<div class="paid-row"><span>Paid ('+Utils.esc(DB.methodName(s.payment))+')</span><span>'+Utils.cur(amtPaid,cur)+'</span></div>'
       +(balance>0 ? '<div class="bal-row"><span>Balance Due</span><span>'+Utils.cur(balance,cur)+'</span></div>' : '')
       +'</div></div></div>'
 

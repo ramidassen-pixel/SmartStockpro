@@ -114,7 +114,8 @@ var Finance = {
     sales.forEach(function(s){
       if (s.status === 'Paid' || s.status === 'Partial') {
         var collected = s.status==='Paid' ? (parseFloat(s.total)||0) : (parseFloat(s.amountPaid)||0);
-        var method    = s.payment || 'Cash';
+        var method    = DB.methodName(s.payment);
+        if (payMethods[method] === undefined && DB.payMethod(method)) payMethods[method] = 0;
         if (payMethods[method] !== undefined) payMethods[method] += collected;
         else payMethods['Other'] = (payMethods['Other']||0) + collected;
       }

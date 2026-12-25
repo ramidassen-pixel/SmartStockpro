@@ -201,7 +201,7 @@ var Customers = {
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
               <div style="flex:1">
                 <div style="font-size:13px;font-weight:700;color:var(--t1);font-family:var(--fm)">${s.id}</div>
-                <div style="font-size:11px;color:var(--t2);margin-top:2px">${Utils.date(s.date)} · ${s.payment||'Cash'}</div>
+                <div style="font-size:11px;color:var(--t2);margin-top:2px">${Utils.date(s.date)} · ${Utils.esc(DB.methodName(s.payment))}</div>
                 ${s.status==='Partial'?`
                 <div style="margin-top:5px">
                   <div class="progress"><div class="progress-fill" style="width:${Math.min(100,Math.round(((parseFloat(s.amountPaid)||0)/(parseFloat(s.total)||1))*100))}%;background:var(--wa)"></div></div>
@@ -225,7 +225,7 @@ var Customers = {
           <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border-bottom:1px solid var(--bd)">
             <div>
               <div style="font-size:12px;font-weight:700;color:var(--t1)">${Utils.esc(p.note||'Payment')}</div>
-              <div style="font-size:10px;color:var(--t3);font-family:var(--fm);margin-top:2px">${p.id} · ${p.paidAt?new Date(p.paidAt).toLocaleDateString():''} · ${p.method||'Cash'}</div>
+              <div style="font-size:10px;color:var(--t3);font-family:var(--fm);margin-top:2px">${p.id} · ${p.paidAt?new Date(p.paidAt).toLocaleDateString():''} · ${Utils.esc(DB.methodName(p.method))}</div>
               ${p.invoiceRef?`<div style="font-size:10px;color:var(--t2)">Ref: ${p.invoiceRef}</div>`:''}
             </div>
             <div style="font-size:14px;font-weight:800;color:var(--ok);font-family:var(--fm)">${Utils.cur(p.amount,cur)}</div>

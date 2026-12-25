@@ -15,7 +15,7 @@ var Cash = {
           return '<option value="'+Utils.esc(a.id)+'"'+(a.id===sel?' selected':'')+'>'+Utils.esc(a.name)+'</option>';
         }).join('') + '</select>';
   },
-  _icon: function(type) { return type === 'bank' ? '🏦' : type === 'momo' ? '📱' : '💵'; },
+  _icon: function(type) { return type === 'bank' ? '🏦' : type === 'momo' ? '📱' : type === 'other' ? '💳' : '💵'; },
   _cur: function() { return DB.getSettings().currency || '$'; },
 
   // ── Page ────────────────────────────────────────────────────────────────
@@ -95,7 +95,7 @@ var Cash = {
       + accs.map(function(a){
           return '<div class="list-item"><div class="list-icon" style="background:var(--gb)">'+Cash._icon(a.type)+'</div>'
             + '<div class="list-info"><div class="list-name">'+Utils.esc(a.name)+'</div>'
-            + '<div class="list-meta">'+({cash:'Cash — counted at daily closing',momo:'Mobile Money payments',bank:'Bank transfers, cheques, cards'}[a.type]||'')+'</div></div>'
+            + '<div class="list-meta">'+({cash:'Cash — counted at daily closing',momo:'Mobile Money payments',bank:'Bank transfers, cheques, cards',other:'Added payment method'}[a.type]||'')+'</div></div>'
             + '<div class="list-right"><button class="btn-ghost btn-sm btn-icon" onclick="Cash.openAccount(\''+Utils.esc(a.id)+'\')">✏️</button></div></div>';
         }).join('')
       + '<div style="padding:10px"><button class="btn-ghost btn-sm" onclick="Cash.openAccount()">＋ Account</button></div>'

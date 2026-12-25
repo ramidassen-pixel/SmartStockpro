@@ -97,7 +97,7 @@ var Reports = {
     // ── Payment method breakdown ──
     var payMethods = {};
     filtered.forEach(function(s){
-      var m = s.payment || 'Cash';
+      var m = DB.methodName(s.payment);
       payMethods[m] = (payMethods[m]||0) + (parseFloat(s.total)||0);
     });
 
@@ -315,7 +315,7 @@ var Reports = {
 
     // Payment method totals
     var payTotals = {};
-    sales.forEach(function(s){ var m=s.payment||'Cash'; payTotals[m]=(payTotals[m]||0)+(parseFloat(s.total)||0); });
+    sales.forEach(function(s){ var m=DB.methodName(s.payment); payTotals[m]=(payTotals[m]||0)+(parseFloat(s.total)||0); });
 
     // Credit sales
     var creditSales = sales.filter(function(s){ return s.status!=='Paid'; });
@@ -417,7 +417,7 @@ var Reports = {
         + '</div>'
         + '<div class="list-right"><div class="list-val">'+Utils.cur(s.total,cur)+'</div>'
         + '<span style="font-size:9px;padding:2px 8px;border-radius:99px;background:'+bc+'18;color:'+bc+';border:1px solid '+bc+'40;font-weight:700">'+((s.status||'PAID').toUpperCase())+'</span>'
-        + '<div style="font-size:10px;color:var(--t3);margin-top:2px">'+Utils.esc(s.payment||'Cash')+'</div>'
+        + '<div style="font-size:10px;color:var(--t3);margin-top:2px">'+Utils.esc(DB.methodName(s.payment))+'</div>'
         + '</div></div>';
     }).join('');
 
@@ -530,7 +530,7 @@ var Reports = {
     var lowStock = products.filter(function(p){ return p.qty<=(p.lowLevel||5); });
 
     var payTotals = {};
-    sales.forEach(function(s){ var m=s.payment||'Cash'; payTotals[m]=(payTotals[m]||0)+(parseFloat(s.total)||0); });
+    sales.forEach(function(s){ var m=DB.methodName(s.payment); payTotals[m]=(payTotals[m]||0)+(parseFloat(s.total)||0); });
     var creditSales = sales.filter(function(s){ return s.status!=='Paid'; });
     var creditAmt   = creditSales.reduce(function(a,s){ return a+(parseFloat(s.balance)||0); },0);
 
@@ -578,7 +578,7 @@ var Reports = {
         +'<td>'+Utils.esc(s.customer||'Walk-in')+'</td>'
         +'<td>'+Utils.esc(items)+'</td>'
         +'<td class="right bold">'+Utils.cur(s.total,cur)+'</td>'
-        +'<td>'+Utils.esc(s.payment||'Cash')+'</td>'
+        +'<td>'+Utils.esc(DB.methodName(s.payment))+'</td>'
         +'<td><span class="badge '+badge+'">'+(s.status||'PAID').toUpperCase()+'</span></td></tr>';
     }).join('');
 

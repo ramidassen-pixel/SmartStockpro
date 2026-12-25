@@ -776,7 +776,8 @@ var Quotations = {
           +'<div style="font-size:13px;color:var(--t2);margin-bottom:16px">Client: <strong>'+Utils.esc(q.clientName)+'</strong><br>Amount: <strong style="color:var(--g)">'+Utils.cur(q.total,cur)+'</strong></div>'
           +'</div>'
           +'<div class="fg"><label class="fl">Payment Method</label>'
-          +'<select class="fi" id="cv-method"><option>Cash</option><option>Mobile Money</option><option>Bank Transfer</option><option>Credit</option></select></div>'
+          +'<select class="fi" id="cv-method" onchange="SalesMethods.sync(\'cv\')">'+SalesMethods.options(true)+'</select></div>'
+          +SalesMethods.fields('cv')
           +'<div class="fg"><label class="fl">Amount Paid Now</label>'
           +'<input class="fi" id="cv-paid" type="number" value="'+q.total.toFixed(2)+'" min="0" step="0.01" style="font-size:16px;font-weight:700;color:var(--ok)"></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
@@ -788,6 +789,7 @@ var Quotations = {
     var q = DB.getQuotations().find(function(x){ return x.id===id; }); if(!q) return;
     if (!DB.needOpenDay(Utils.today())) return;
     var method = (Utils.get('cv-method')||{value:'Cash'}).value;
+    var details = SalesMethods.read('cv');
     var paid   = Math.min(parseFloat(Utils.val('cv-paid')||0), q.total);
     var balance= Math.max(0, q.total-paid);
     var status = paid>=q.total?'Paid':(paid>0?'Partial':'Credit');
@@ -799,7 +801,7 @@ var Quotations = {
     }
 
     // Create sale
-    var sale = DB.addSale({
+    var sale = DB.addSale(Object.assign(details, {   // no payment record is made here: the sale keeps the payment details
       customer:   q.clientName,
       customerId: cust?cust.id:null,
       items:      q.items,
@@ -813,7 +815,7 @@ var Quotations = {
       date:       Utils.today(),
       notes:      'Converted from quotation '+q.id,
       fromQuotation: id,
-    });
+    }));
 
     // Deduct stock
     q.items.forEach(function(item){
