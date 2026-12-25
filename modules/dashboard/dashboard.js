@@ -438,9 +438,10 @@ var Dashboard = {
       : '';
 
     // ════════════════════════════════════════════════════════════════════
-    // AREA 11 — 7-DAY SALES TREND CHART
+    // AREA 11 — SALES TREND CHART (week / month / quarter / year)
     // ════════════════════════════════════════════════════════════════════
-    var trendHtml = Charts.salesTrend(sales, cur, canSeeMoney && !locked);
+    Dashboard._trendMoney = canSeeMoney && !locked;
+    var trendHtml = Dashboard._trend();
 
     // Smooth loading: first sync on a new device → placeholders instead of $0.00
     if (!sales.length && DB._syncing) {
@@ -459,6 +460,20 @@ var Dashboard = {
       + '</div>';
 
     Dashboard.animateCountUp();
+  },
+
+  // ── SALES CHART PERIOD ────────────────────────────────────────────────────
+  // The choice is remembered on this device
+  _trend: function() {
+    return Charts.salesTrend(DB.getSales(), DB.getSettings().currency || '$', Dashboard._trendMoney, Utils.storage.get('ssp_trend_period') || 'week');
+  },
+  setTrend: function(period) {
+    Utils.storage.set('ssp_trend_period', period);
+    var card = Utils.get('dash-trend');
+    if (!card) return;
+    card.outerHTML = Dashboard._trend(); // only the chart, so the page doesn't jump
+    var btn = document.querySelector('#dash-trend [data-period="' + period + '"]');
+    if (btn) btn.focus({ preventScroll: true });
   },
 
   // Re-draw when the window crosses the phone/desktop width (chart size + layout)
@@ -573,7 +588,7 @@ function analyticsSection() {
     ? '<span style="color:var(--ok);font-size:11px;font-weight:700">▲ '+weekChange+'%</span>'
     : '<span style="color:var(--er);font-size:11px;font-weight:700">▼ '+Math.abs(weekChange)+'%</span>';
 
-  // (the 7-day revenue chart now lives at the top of the dashboard: Charts.salesTrend)
+  // (the sales chart now lives at the top of the dashboard: Charts.salesTrend)
   return '<div class="sec">'
     // ── REVENUE vs EXPENSES ─────────────────────────────────────────────
     + '<div class="card card-body" style="margin-bottom:12px">'
