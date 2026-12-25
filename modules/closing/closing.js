@@ -103,7 +103,7 @@ var ClosingReport = {
     f.salesCount = sales.length;
     f.totalSales = R._r2(sales.reduce(function(a, s){ return a + n(s.total); }, 0));
     var by = {};
-    sales.forEach(function(s){ var m = s.payment || 'Cash'; by[m] = R._r2((by[m] || 0) + n(s.total)); });
+    sales.forEach(function(s){ var m = DB.methodName(s.payment); by[m] = R._r2((by[m] || 0) + n(s.total)); });
     f.byMethod = by;
     f.unpaid = R._r2(sales.reduce(function(a, s){ return a + Math.max(0, n(s.balance)); }, 0));
     f.unpaidCount = sales.filter(function(s){ return n(s.balance) > 0.005; }).length;
@@ -188,7 +188,7 @@ var ClosingReport = {
     var n = ClosingReport._num, r2 = ClosingReport._r2;
     var rows = sales.map(function(s){
       var bal = Math.max(0, n(s.balance)), amt = r2(s.total);
-      var method = s.payment || 'Cash';
+      var method = DB.methodName(s.payment);
       var paid = bal < 0.005 ? 'paid' : bal >= amt - 0.005 ? 'unpaid' : 'part';
       return { no: String(s.invoiceNo || s.id || ''), method: method, amount: amt, balance: r2(bal), paid: paid,
                id: s.id, by: DB.soldBy(s), customer: s.customer || '', at: s.createdAt || '' };

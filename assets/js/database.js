@@ -889,6 +889,27 @@ var DB = {
     if (rec && rec.account && this.getCashAccounts().some(function(a){ return a.id === rec.account; })) return rec.account;
     return this.accountForMethod(method);
   },
+
+  // ── Payment methods the business added itself (Sales → Payment methods) ───
+  // settings.payMethods: [{id, name, account, ref, off, aka}]  account = cash account the money goes to,
+  //   ref = ask for a transaction number, off = no longer offered, aka = earlier names.
+  // settings.payMethodsOff: built-in methods no longer offered.
+  // Sales and payments keep the method's name as text; an earlier name still finds its method.
+  payMethods: function() { var a = this.getSettings().payMethods; return Array.isArray(a) ? a : []; },
+  payMethod: function(name) {
+    var n = String(name || '').trim().toLowerCase(); if (!n) return null;
+    var is = function(x) { return String(x).toLowerCase() === n; };
+    return this.payMethods().find(function(m) { return is(m.name) || (m.aka || []).some(is); }) || null;
+  },
+  // The name to show for a method saved on a sale or payment
+  methodName: function(name) { var m = this.payMethod(name); return m ? m.name : (name || 'Cash'); },
+  // Like _acc, for money received from customers. Only sales use the added methods: supplier and
+  // salary payments have their own fixed list, and must not move when a method is added.
+  _saleAcc: function(rec, method) {
+    var m = this.payMethod(method), has = function(id) { return id && DB.getCashAccounts().some(function(a) { return a.id === id; }); };
+    if (rec && has(rec.account)) return rec.account;
+    return m && has(m.account) ? m.account : this.accountForMethod(m ? 'Bank' : method);
+  },
   getCashEntries: function() { return this.get('cashEntries') || []; },
   addCashEntry: function(e) {
     e.id = e.id || Utils.uid('CE');
@@ -922,12 +943,12 @@ var DB = {
       var pays = paysBySale[s.id] || [];
       var recorded = pays.reduce(function(a, p){ return a + (parseFloat(p.amount) || 0); }, 0);
       var gap = (parseFloat(s.amountPaid) || 0) - recorded;   // paid at the sale with no payment record
-      if (gap > 0.005) add(s.date, self._acc(s, s.payment), gap, 'sale', 'Sale ' + (s.invoiceNo || s.id) + ' · ' + (s.customer || ''), s.id, s.createdAt);
+      if (gap > 0.005) add(s.date, self._saleAcc(s, s.payment), gap, 'sale', 'Sale ' + (s.invoiceNo || s.id) + ' · ' + (s.customer || ''), s.id, s.createdAt);
     });
     this.getPayments().forEach(function(p){
       if (p.saleId && !saleIds[p.saleId]) return;            // its invoice was deleted
       var s = saleIds[p.saleId] || {}, inv = (s.invoiceNo || p.saleId || '') + (s.customer ? ' · ' + s.customer : '');
-      add((p.paidAt || p.date || ''), self._acc(p, p.method), p.amount, p.note === 'Initial payment' ? 'sale' : 'collection',
+      add((p.paidAt || p.date || ''), self._saleAcc(p, p.method), p.amount, p.note === 'Initial payment' ? 'sale' : 'collection',
         (p.note === 'Initial payment' ? 'Sale ' : 'Payment received · ') + inv, p.id, p.paidAt);
     });
     // Money out

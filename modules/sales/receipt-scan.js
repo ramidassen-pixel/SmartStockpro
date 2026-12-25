@@ -308,7 +308,7 @@ var ReceiptScan = {
       var pe = Utils.get('s-cust-phone'); if (pe) pe.value = r.customer_phone || '';
     }
     if (r.date) { var de = Utils.get('s-date'); if (de) de.value = r.date; }
-    if (r.payment_method) { var me = Utils.get('s-method'); if (me) me.value = r.payment_method; SalesMethods.sync('s'); }
+    if (r.payment_method) { SalesMethods.choose('s', r.payment_method); SalesMethods.sync('s'); }
     if (r.discount_amount > 0) {
       var dv = Utils.get('s-disc'); if (dv) dv.value = r.discount_amount;
       var dt = Utils.get('s-disc-type'); if (dt) dt.value = 'amount';
