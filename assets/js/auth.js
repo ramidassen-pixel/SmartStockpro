@@ -328,7 +328,7 @@ var Auth = {
             // Pending staff are only on the server, not in the synced data
             if (user.role === 'primary_admin' && typeof Notifs !== 'undefined') {
               Notifs.fetchPending(true).then(function(pending) {
-                var n = (pending || []).length;
+                var n = StaffMode.active() ? 0 : (pending || []).length;
                 if (n > 0) Toast.show('📋 ' + n + ' join request' + (n > 1 ? 's' : '') + ' waiting — check Team & Access', 'warn');
               });
             }

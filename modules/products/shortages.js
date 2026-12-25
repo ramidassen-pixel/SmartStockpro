@@ -31,7 +31,7 @@ var Shortages = {
       customerId: o.customerId || null, customerName: o.customerName || 'Customer', customerPhone: o.customerPhone || '',
       productId: o.productId, productName: o.productName, unit: o.unit || '', qty: o.qty, price: o.price || 0,
       status: 'waiting', date: Utils.today(), createdAt: new Date().toISOString(),
-      createdBy: (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '',
+      createdBy: StaffMode.actor(),
     });
   },
 
@@ -98,7 +98,7 @@ var Shortages = {
 
   markDone(id) {
     if (!this._need('create_sales')) return;
-    DB.updateShortage(id, { status: 'done', doneAt: new Date().toISOString(), doneBy: (Auth.currentUser && Auth.currentUser.name) || '' });
+    DB.updateShortage(id, { status: 'done', doneAt: new Date().toISOString(), doneBy: StaffMode.actor() });
     Toast.show('Marked as served ✓', 'ok');
     this._refresh();
   },
@@ -107,7 +107,7 @@ var Shortages = {
     if (!this._need('create_sales')) return;
     const s = DB.getShortages().find(x => x.id === id); if (!s) return;
     if (!confirm('Remove ' + s.productName + ' for ' + s.customerName + ' from the shortage list?')) return;
-    DB.updateShortage(id, { status: 'cancelled', doneAt: new Date().toISOString(), doneBy: (Auth.currentUser && Auth.currentUser.name) || '' });
+    DB.updateShortage(id, { status: 'cancelled', doneAt: new Date().toISOString(), doneBy: StaffMode.actor() });
     Toast.show('Removed from the shortage list', 'warn');
     this._refresh();
   },

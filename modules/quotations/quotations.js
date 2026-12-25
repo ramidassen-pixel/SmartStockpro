@@ -54,7 +54,7 @@ var Quotations = {
         +'<button class="btn-ghost btn-sm" onclick="event.stopPropagation();Quotations.openSend(\''+q.id+'\')" title="Send">📤 Send</button>'
         +'<button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Quotations.printQuotation(\''+q.id+'\')" title="Print">🖨</button>'
         +(q.status!=='Approved'&&q.status!=='Declined'?'<button class="btn-ok btn-sm" onclick="event.stopPropagation();Quotations.convertToInvoice(\''+q.id+'\')">→ Invoice</button>':'')
-        +'<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Quotations.del(\''+q.id+'\')">🗑</button>'
+        +(StaffMode.active()?'':'<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Quotations.del(\''+q.id+'\')">🗑</button>')
         +'</div></div>';
     }).join('');
 
@@ -835,6 +835,7 @@ var Quotations = {
   },
 
   del: function(id) {
+    if (StaffMode.deny()) return;
     confirmDel('Delete this quotation?', function(){
       DB.deleteQuotation(id);
       Toast.show('Deleted','warn');

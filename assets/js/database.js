@@ -548,7 +548,7 @@ var DB = {
   _priceLogFor: function(p, data, why) {
     var r = function(v){ return Math.round((parseFloat(v) || 0) * 10000) / 10000; };
     var add = [], at = new Date().toISOString();
-    var by = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    var by = StaffMode.actor();
     ['price', 'cost'].forEach(function(f){
       if (!Object.prototype.hasOwnProperty.call(data, f)) return;
       var from = r(p[f]), to = r(data[f]);
@@ -614,7 +614,7 @@ var DB = {
         id: Utils.uid('MV'), productId: productId, productName: p.name, type: 'adjustment',
         qty: applied, qtyBefore: total, qtyAfter: total + applied,
         location: loc, locationName: this.locationName(loc), locBefore: before, locAfter: after,
-        date: Utils.today(), createdBy: (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '',
+        date: Utils.today(), createdBy: StaffMode.actor(),
         createdAt: new Date().toISOString(),
       }, mv || {}));
     }
@@ -637,7 +637,7 @@ var DB = {
     if (toId !== main) lq[toId] = toBefore + n;
     this.updateProduct(productId, { locQty: lq });
     var total = parseFloat(p.qty) || 0, ref = refId || Utils.uid('TR');
-    var by = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    var by = StaffMode.actor();
     var now = new Date().toISOString(), today = Utils.today();
     var label = this.locationName(fromId) + ' → ' + this.locationName(toId);
     this.addStockMovement({ id: ref + '-OUT-' + productId, productId: productId, productName: p.name, type: 'transfer',
@@ -806,6 +806,8 @@ var DB = {
   },
   // The staff member matching the signed-in user (default "Sold by" on a new sale)
   staffMe: function() {
+    var on = StaffMode.current();   // device handed to an employee: that employee
+    if (on) return { id: on.id, name: on.name };
     var me = String((typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '').trim().toLowerCase();
     return this.staffList().find(function(x){ return x.name.toLowerCase() === me; }) || null;
   },
@@ -891,7 +893,7 @@ var DB = {
   addCashEntry: function(e) {
     e.id = e.id || Utils.uid('CE');
     e.createdAt = new Date().toISOString();
-    e.by = e.by || ((typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '');
+    e.by = e.by || StaffMode.actor();
     var arr = this.getCashEntries(); arr.unshift(e); this.set('cashEntries', arr);
     this._push('biz_cash_entries', e.id, e);
     return e;
@@ -1113,7 +1115,7 @@ var DB = {
     }
     sh.status = 'applied'; sh.appliedAt = new Date().toISOString(); sh.allocation = lines;
     sh.soldShare = soldShare; sh.expenseId = exp ? exp.id : null;
-    sh.appliedBy = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
+    sh.appliedBy = StaffMode.actor();
     this.saveShipment(sh);
     return lines;
   },
@@ -1257,7 +1259,7 @@ var DB = {
     // A bill paid before payments were kept: record that earlier amount once, undated
     if (!Array.isArray(b.payments) && this.billPaid(b) > 0) pays.push({ id: Utils.uid('SP'), amount: this.billPaid(b), method: '', date: '', note: 'Paid before payments were recorded' });
     pays.push({ id: Utils.uid('SP'), amount: pay, method: method || 'Cash', date: date || Utils.today(), note: note || '',
-      by: (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '', at: new Date().toISOString() });
+      by: StaffMode.actor(), at: new Date().toISOString() });
     var bal = Math.max(0, Math.round(((parseFloat(b.balance) || 0) - pay) * 100) / 100);
     this.updateSupplierBill(billId, { payments: pays, balance: bal, status: bal <= 0 ? 'Paid' : 'Partial' });
     if (b.supplierId) this.recalcSupplier(b.supplierId);

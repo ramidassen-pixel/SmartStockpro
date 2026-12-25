@@ -54,8 +54,12 @@ var Sidebar = {
     if (typeof Install !== 'undefined' && !Install.isInstalled()) {
       html += '<a class="sb-item" href="#" role="button" onclick="Install.install();return false">' + Icons.svg('device-desktop', 19) + '<span>Install desktop app</span></a>';
     }
-    html += '<a class="sb-item sb-logout" href="#" role="button" onclick="Auth.logout();return false">' + Icons.svg('logout', 19) + '<span>Sign out</span></a>'
-      + '</div>';
+    if (typeof Auth !== 'undefined' && (StaffMode.active() || StaffMode.canSwitch())) {
+      html += '<a class="sb-item" href="#" role="button" onclick="StaffMode.tap();return false">' + Icons.svg(StaffMode.active() ? 'lock' : 'users', 19)
+        + '<span>' + (StaffMode.active() ? 'Return to admin' : 'Switch user') + '</span></a>';
+    }
+    if (!StaffMode.active()) html += '<a class="sb-item sb-logout" href="#" role="button" onclick="Auth.logout();return false">' + Icons.svg('logout', 19) + '<span>Sign out</span></a>';
+    html += '</div>';
     el.innerHTML = html;
     this.setActive((typeof Router !== 'undefined' && Router.current) || 'dashboard');
     this.syncBrand();

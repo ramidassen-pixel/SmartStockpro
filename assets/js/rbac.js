@@ -157,6 +157,9 @@ var Perms = {
   can: function(permKey) {
     var user = Auth.currentUser;
     if (!user) return false;
+    // Device handed to an employee: only what that section allows, whoever is signed in
+    var staff = StaffMode.def();
+    if (staff) return staff.perms.indexOf(permKey) >= 0;
     if (user.role === 'primary_admin') return true;
     // Check custom permissions first
     if (user.permissions && user.permissions[permKey] !== undefined) {
@@ -177,6 +180,8 @@ var Perms = {
 
   // May the current user open this page? (see PAGE_ACCESS)
   canPage: function(page) {
+    var staff = StaffMode.def();
+    if (staff) return staff.pages.indexOf(page) >= 0;
     var needs = PAGE_ACCESS[page];
     if (!needs || !Auth.currentUser) return true;
     return needs.some(function(k){ return Perms.can(k); });
@@ -221,8 +226,8 @@ var AuditLog = {
     var entry = {
       id:         Utils.uid('LOG'),
       userId:     user.id || 'system',
-      userName:   user.name || user.username || 'System',
-      role:       user.role || 'unknown',
+      userName:   StaffMode.actor() || user.username || 'System',
+      role:       (StaffMode.def() || {}).label || user.role || 'unknown',
       businessId: businessId || (user.currentBusinessId) || null,
       branchId:   user.branchId || null,
       action:     action,

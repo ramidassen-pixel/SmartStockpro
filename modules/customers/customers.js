@@ -141,7 +141,7 @@ var Customers = {
         <div class="list-right">
           <div class="list-actions">
             <button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Customers.openEditModal('${c.id}')" title="Edit">✏️</button>
-            <button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Customers.del('${c.id}','${Utils.esc(c.name)}')" title="Delete">🗑</button>
+            ${StaffMode.active() ? '' : `<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Customers.del('${c.id}','${Utils.esc(c.name)}')" title="Delete">🗑</button>`}
           </div>
         </div>
       </div>`;
@@ -296,6 +296,7 @@ var Customers = {
   },
 
   del(id, name) {
+    if (StaffMode.deny()) return;
     confirmDel(`Delete "${name}"?`, () => {
       DB.deleteCustomer(id);
       Toast.show('Deleted', 'warn');
