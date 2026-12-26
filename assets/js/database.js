@@ -341,6 +341,7 @@ var DB = {
           }
         }).catch(function(){ hadError = true; })
       );
+      fetches.push(self._loadTeam());
       return Promise.all(fetches);
     })
     .then(function() {
@@ -784,13 +785,39 @@ var DB = {
 
   // ── Employees ─────────────────────────────────────────────────────────────
   getEmployees: function() { return this.get('employees') || []; },
-  // People who can be chosen as "Sold by" on a sale: active employees, plus the signed-in user if not one of them
+  // Team members with their own sign-in ({ id, name }), kept on this device for offline use.
+  // The server gives admins the whole team, and other people only their own row.
+  _team: null,
+  _teamKey: function() { return 'ssp_team_' + this._bizId; },
+  team: function() {
+    if (!this._bizId) return [];
+    if (!this._team || this._team.biz !== this._bizId) this._team = { biz: this._bizId, list: Utils.storage.get(this._teamKey()) || [] };
+    return this._team.list;
+  },
+  // A failure keeps the last list; it never marks the sync as failed
+  _loadTeam: function() {
+    var self = this, biz = this._bizId;
+    return this._authGet(this._rest('platform_users') + '?select=id,name&status=eq.active&order=name&business_id=eq.' + encodeURIComponent(biz))
+      .then(function(r) { if (!r.ok) throw new Error('team'); return r.json(); })
+      .then(function(rows) {
+        if (!Array.isArray(rows) || biz !== self._bizId) return;
+        self._team = { biz: biz, list: rows };
+        Utils.storage.set(self._teamKey(), rows);
+      }).catch(function() {});
+  },
+  // People who can be chosen as "Sold by" on a sale: active employees and team members, plus the signed-in user
   staffList: function() {
     var out = [], seen = {};
     this.getEmployees().forEach(function(e){
       var name = String(e.name || '').trim();
       if (!name || (e.status && e.status !== 'active') || seen[name.toLowerCase()]) return;
       seen[name.toLowerCase()] = true; out.push({ id: e.id, name: name });
+    });
+    var myId = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.id) || '';
+    this.team().forEach(function(u){
+      var name = String(u.name || '').trim();
+      if (!name || u.id === myId || seen[name.toLowerCase()]) return;
+      seen[name.toLowerCase()] = true; out.push({ id: 'user:' + u.id, name: name });
     });
     out.sort(function(a, b){ return a.name.localeCompare(b.name); });
     var me = (typeof Auth !== 'undefined' && Auth.currentUser && Auth.currentUser.name) || '';
