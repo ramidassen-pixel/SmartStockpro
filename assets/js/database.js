@@ -1312,7 +1312,7 @@ var DB = {
     var g = this.getGRNs().find(function(x){ return x.id === id; }); if (!g) return { error: 'Delivery not found' };
     var items = data.items || g.items || [];
     var sum = function(list){ return Math.round(list.reduce(function(a, i){ return a + (parseFloat(i.receivedQty) || 0) * (parseFloat(i.costPrice) || 0); }, 0) * 100) / 100; };
-    var changed = items.some(function(n, k){ var o = g.items[k]; return ['receivedQty','costPrice','condition'].some(function(f){ return n[f] !== o[f]; }); });
+    var changed = items.length !== (g.items || []).length || items.some(function(n, k){ var o = g.items[k]; return ['receivedQty','costPrice','condition'].some(function(f){ return n[f] !== o[f]; }); });
     if (!changed) { delete data.items; this.updateGRN(id, data); return { kept: [] }; }
     var sh = g.shipmentId ? this.getShipment(g.shipmentId) : null;
     if (sh && sh.status === 'applied') return { error: 'The costs of shipment ' + (sh.ref || sh.id) + ' are already applied to this delivery, so its items can’t change' };
