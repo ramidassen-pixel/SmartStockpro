@@ -42,14 +42,26 @@ var ClosingReport = {
   _dropDraft: function(date) { Utils.storage.del(ClosingReport._draftKey(date)); },
 
   /* ══════════════════════════════════════════════════════════════
-     OPENING FLOAT: yesterday's count, carried over
+     OPENING FLOAT: the last closing's count, plus the cash moved on days not closed since
   ══════════════════════════════════════════════════════════════ */
+  // Cash that moved in or out of the drawer between two dates (both included). Opening balances, count
+  // adjustments and the entries a closing writes itself are not movements of a day.
+  _drawerMoves: function(from, to) {
+    var drawer = DB.drawerAccount();
+    return DB.cashLedger(from).filter(function(l){
+      return l.date <= to && l.account === drawer && l.kind !== 'opening' && l.kind !== 'adjustment' && !l.closingId;
+    });
+  },
+  _nextDay: function(d) { var t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); },
   _floatSource: function(date) {
-    var prev = DB.closingBefore(date);
+    var R = ClosingReport, prev = DB.closingBefore(date);
     if (prev) {
       var c = prev.figures || {};
-      return { usd: ClosingReport._num(c.countUsd), lrd: ClosingReport._num(c.countLrd), from: prev.date,
-               text: 'Counted at the closing of ' + Utils.date(prev.date) };
+      var moves = R._drawerMoves(R._nextDay(prev.date), R._prevDay(date));
+      var net = R._r2(moves.reduce(function(a, l){ return a + l.amount; }, 0));
+      return { usd: R._r2(R._num(c.countUsd) + net), lrd: R._num(c.countLrd), from: prev.date,
+               text: 'Counted at the closing of ' + Utils.date(prev.date)
+                 + (moves.length ? ', ' + (net < 0 ? 'less ' : 'plus ') + R._usd(Math.abs(net)) + ' moved on days not closed since' : '') };
     }
     var acc = DB.drawerAccount();
     if (DB.cashReady() && acc && DB.cashStart() <= ClosingReport._prevDay(date)) {
@@ -64,7 +76,7 @@ var ClosingReport = {
   ══════════════════════════════════════════════════════════════ */
   _inputsFrom: function(rec) {
     return { rate: rec.rate, floatUsd: rec.float && rec.float.usd, floatLrd: rec.float && rec.float.lrd,
-             floatFrom: rec.float && rec.float.from, handed: rec.handed,
+             floatFrom: rec.float && rec.float.from, floatAuto: (rec.float && rec.float.auto) || null, handed: rec.handed,
              usd: Object.assign({}, rec.counts && rec.counts.usd), lrd: Object.assign({}, rec.counts && rec.counts.lrd),
              usdCoins: rec.counts && rec.counts.usdCoins, lrdCoins: rec.counts && rec.counts.lrdCoins,
              explanation: rec.explanation || '' };
@@ -72,11 +84,28 @@ var ClosingReport = {
   _inputs: function(date, rec) {
     if (rec && !ClosingReport._editable(rec)) return ClosingReport._inputsFrom(rec);
     var d = ClosingReport._getDraft(date);
-    if (d) return d;
-    if (rec) return ClosingReport._inputsFrom(rec);
+    if (d) return ClosingReport._refreshFloat(date, d);
+    if (rec) return ClosingReport._refreshFloat(date, ClosingReport._inputsFrom(rec));
     var fs = ClosingReport._floatSource(date);
     return { rate: DB.lrdRate(), floatUsd: fs ? ClosingReport._r2(fs.usd) : '', floatLrd: fs ? ClosingReport._r2(fs.lrd) : '',
-             floatFrom: fs ? fs.from : '', handed: '', usd: {}, lrd: {}, usdCoins: '', lrdCoins: '', explanation: '' };
+             floatFrom: fs ? fs.from : '', floatAuto: ClosingReport._floatAuto(fs), handed: '', usd: {}, lrd: {}, usdCoins: '', lrdCoins: '', explanation: '' };
+  },
+  // The float the app filled in (floatAuto), to tell it from one a person typed
+  _floatAuto: function(fs) { return fs ? { usd: ClosingReport._r2(fs.usd), lrd: ClosingReport._r2(fs.lrd) } : null; },
+  // An open day follows its source: when an earlier day is closed or corrected after this day was started,
+  // the float is filled in again. A float a manager typed is kept; one a cashier typed only until there is a closing.
+  _refreshFloat: function(date, inp) {
+    var R = ClosingReport, fs = R._floatSource(date), auto = inp.floatAuto;
+    var typed = !(inp.floatUsd === '' || inp.floatUsd == null) || !(inp.floatLrd === '' || inp.floatLrd == null);
+    var changed = auto ? (R._r2(inp.floatUsd) !== auto.usd || R._r2(inp.floatLrd) !== auto.lrd) : typed;
+    if (changed) {
+      var fromClosing = !!inp.floatFrom && inp.floatFrom !== 'cash';
+      var managers = R._canApprove() || (fromClosing && !!auto);
+      if (managers || !fs || fs.from === 'cash') return inp;
+    } else if (!fs && !auto) return inp;
+    inp.floatUsd = fs ? R._r2(fs.usd) : ''; inp.floatLrd = fs ? R._r2(fs.lrd) : '';
+    inp.floatFrom = fs ? fs.from : ''; inp.floatAuto = R._floatAuto(fs);
+    return inp;
   },
   _readInputs: function() {
     var g = function(id) { var e = Utils.get(id); return e ? e.value : ''; };
@@ -127,9 +156,7 @@ var ClosingReport = {
       transfer_in: 'Money moved in from other accounts', transfer_out: 'Money moved out (e.g. to the bank)',
       owner_in: 'Owner put money in', owner_out: 'Owner took money out', paid_out: 'Other money paid out'
     };
-    DB.cashLedger(date).forEach(function(l){
-      if (l.date !== date || l.account !== drawer) return;
-      if (l.kind === 'opening' || l.kind === 'adjustment' || l.closingId) return;   // not a movement of the day
+    R._drawerMoves(date, date).forEach(function(l){
       var k = l.kind === 'transfer' || l.kind === 'owner' ? l.kind + (l.amount > 0 ? '_in' : '_out') : l.kind;
       if (!groups[k]) { groups[k] = { key: k, label: names[k] || k, amount: 0, count: 0 }; order.push(k); }
       groups[k].amount = R._r2(groups[k].amount + l.amount); groups[k].count++;
@@ -208,12 +235,14 @@ var ClosingReport = {
     if (missing && missing.length) out.push({ level: 'warn', text: 'Invoice number' + (missing.length > 1 ? 's' : '') + ' missing: '
       + missing.slice(0, 15).join(', ') + (missing.length > 15 ? ' … (' + missing.length + ' in all)' : '')
       + '. Enter ' + (missing.length > 1 ? 'them' : 'it') + ', or note why in the explanation.' });
-    // Earlier days with sales that were never closed (the opening float may be wrong)
+    // Earlier days with sales or cash movements that are not closed (never closed, or reopened)
     var closings = DB.getClosings();
     if (closings.length) {
-      var prev = DB.closingBefore(date), from = prev ? prev.date : closings[closings.length - 1].date;
+      var prev = DB.closingBefore(date), from = prev ? prev.date : ClosingReport._prevDay(closings[closings.length - 1].date);
       var open = {};
-      DB.getSales().forEach(function(s){ if (s.date > from && s.date < date && !DB.getClosing(s.date)) open[s.date] = true; });
+      DB.getSales().forEach(function(s){ if (s.date > from && s.date < date && !DB.dayLocked(s.date)) open[s.date] = true; });
+      ClosingReport._drawerMoves(ClosingReport._nextDay(from), ClosingReport._prevDay(date)).forEach(function(l){ if (!DB.dayLocked(l.date)) open[l.date] = true; });
+      closings.forEach(function(c){ if (c.status === 'open' && c.date > from && c.date < date) open[c.date] = true; });
       var days = Object.keys(open).sort();
       if (days.length) out.push({ level: 'warn', text: 'Not closed yet: ' + days.slice(0, 7).map(Utils.date).join(', ')
         + (days.length > 7 ? ' …' : '') + '. Close earlier days first so the opening float is right.' });
@@ -496,6 +525,10 @@ var ClosingReport = {
       if (Math.abs(live.totalSales - sf.totalSales) > 0.005) moved.push('total sales ' + R._usd(sf.totalSales) + ' → ' + R._usd(live.totalSales));
       if (Math.abs(live.expected - sf.expected) > 0.005) moved.push('cash expected ' + R._usd(sf.expected) + ' → ' + R._usd(live.expected));
       if (Math.abs(live.expensesTotal - sf.expensesTotal) > 0.005) moved.push('expenses ' + R._usd(sf.expensesTotal) + ' → ' + R._usd(live.expensesTotal));
+      // The day before was corrected after this day was closed: this day started from another amount
+      var fs = R._floatSource(rec.date), au = rec.float && rec.float.auto;
+      if (fs && au && (R._r2(fs.usd) !== au.usd || R._r2(fs.lrd) !== au.lrd))
+        moved.push('opening float ' + R._usd(au.usd) + (au.lrd ? ' + ' + R._lrd(au.lrd) : '') + ' → ' + R._usd(fs.usd) + (fs.lrd ? ' + ' + R._lrd(fs.lrd) : ''));
       if (moved.length) h += '<div style="margin-top:8px;padding:10px 12px;background:var(--erb);border:1px solid var(--erbd);border-radius:var(--r8);font-size:12.5px;color:var(--er);line-height:1.5">'
         + '⚠️ Records for this day changed after it was closed: ' + moved.join('; ') + '. The report shows the figures saved at closing.'
         + (R._canApprove() ? ' Reopen it to close again with the new figures.' : '') + '</div>';
@@ -556,6 +589,13 @@ var ClosingReport = {
     var rec = DB.getClosing(date);
     if (!R._editable(rec)) { Toast.show('This day is already closed', 'err'); return; }
     var inp = R._readInputs();
+    // An earlier day may have been closed or corrected (also on another device) while this page was open
+    var was = R._r2(inp.floatUsd) + '|' + R._r2(inp.floatLrd);
+    inp = R._refreshFloat(date, inp);
+    if (was !== R._r2(inp.floatUsd) + '|' + R._r2(inp.floatLrd)) {
+      R._setDraft(date, inp); R.render();
+      Toast.show('The opening float changed because an earlier day changed. Check the result, then close the day', 'warn'); return;
+    }
     var f = R.compute(date, inp, R._id(date));
     if (!(f.rate > 0)) { Toast.show('Enter the rate', 'err'); return; }
     if (!f.hasCount) { Toast.show('Count the cash in the box first (type 0 if it is empty)', 'err'); return; }
@@ -586,7 +626,7 @@ var ClosingReport = {
     var now = new Date().toISOString(), who = R._user();
     var out = {
       date: date, status: 'closed', rate: f.rate,
-      float: { usd: f.floatUsd, lrd: f.floatLrd, from: inp.floatFrom || '' },
+      float: { usd: f.floatUsd, lrd: f.floatLrd, from: inp.floatFrom || '', auto: inp.floatAuto || null },
       handed: f.handed,
       counts: { usd: inp.usd, lrd: inp.lrd, usdCoins: inp.usdCoins, lrdCoins: inp.lrdCoins },
       explanation: String(inp.explanation || '').trim(),
@@ -883,6 +923,17 @@ var ClosingReport = {
      Who made the day's sales, what they collected, and which sales came
      from scanned receipts — with any whose paper total doesn't match.
   ══════════════════════════════════════════════════════════════ */
+  // Cash put in the drawer when the sale was made (later debt payments are not part of it)
+  _cashAtSale: function(s) {
+    var n = ClosingReport._num, drawer = DB.drawerAccount(), got = 0, cash = 0;
+    DB.getPaymentsForSale(s.id).forEach(function(p){
+      got += n(p.amount);
+      if (p.note === 'Initial payment' && DB._saleAcc(p, p.method) === drawer) cash += n(p.amount);
+    });
+    var gap = n(s.amountPaid) - got;   // paid at the sale with no payment record
+    if (gap > 0.005 && DB._saleAcc(s, s.payment) === drawer) cash += gap;
+    return cash;
+  },
   _staff: function(sales) {
     var by = {};
     sales.forEach(function(s) {
@@ -892,7 +943,7 @@ var ClosingReport = {
       r.count++; if (s.scan) r.scanned++;
       r.total += parseFloat(s.total) || 0;
       r.collected += paid;
-      if ((s.payment || 'Cash') === 'Cash') r.cash += paid;
+      r.cash += ClosingReport._cashAtSale(s);
       r.credit += parseFloat(s.balance) || 0;
     });
     var rows = Object.keys(by).map(function(k) { return by[k]; }).sort(function(a, b) { return b.total - a.total; });
