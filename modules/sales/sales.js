@@ -1304,8 +1304,8 @@ var Sales = {
   _soldByField: function() {
     var list = DB.staffList(), me = DB.staffMe();
     if (StaffMode.active()) {
-      // Every employee, with the one using this device chosen. The signed-in owner is only listed if they are an employee
-      list = list.filter(function(x){ return String(x.id).indexOf('user:') !== 0; });
+      // Every employee and team member, with the one using this device chosen. The signed-in owner is only listed if they are an employee
+      list = list.filter(function(x){ return x.id !== 'user:' + Auth.currentUser.id; });
       var same = list.find(function(x){ return x.name.toLowerCase() === me.name.toLowerCase(); });
       if (same) me = same; else list.unshift(me);
     }
