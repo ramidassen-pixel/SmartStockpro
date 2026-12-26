@@ -1303,7 +1303,12 @@ var Sales = {
   // "Sold by" choice on the sale form: the business's staff, the signed-in user picked by default
   _soldByField: function() {
     var list = DB.staffList(), me = DB.staffMe();
-    if (StaffMode.active()) list = [me];   // fixed to the employee using this device
+    if (StaffMode.active()) {
+      // Every employee, with the one using this device chosen. The signed-in owner is only listed if they are an employee
+      list = list.filter(function(x){ return String(x.id).indexOf('user:') !== 0; });
+      var same = list.find(function(x){ return x.name.toLowerCase() === me.name.toLowerCase(); });
+      if (same) me = same; else list.unshift(me);
+    }
     if (!list.length) return '';
     return '<div class="fg" style="margin-bottom:12px"><label class="fl">Sold by</label>'
       + '<select class="fi" id="s-sold-by">' + (StaffMode.active() ? '' : '<option value="">Not set</option>')
