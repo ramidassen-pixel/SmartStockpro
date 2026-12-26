@@ -3,6 +3,14 @@
 var Salary = {
   activeTab: 'employees',
 
+  // Privacy lock (same as the dashboard and Sales): amounts on this page show $•••• until unlocked
+  _money: function(val, cur) { return Privacy.masked() ? cur + Privacy.MASK : Utils.cur(val, cur); },
+  _eye: function() {
+    var locked = Privacy.masked();
+    return '<button class="pv-toggle'+(locked?'':' pv-on')+'" onclick="Privacy.toggle()" title="'+(locked?'Show figures':'Hide figures')+'" aria-label="'+(locked?'Show salary figures':'Hide salary figures')+'" aria-pressed="'+(!locked)+'">'
+      + Icons.svg(locked?'eye-off':'eye',20) + '<span>'+(locked?'Show':'Hide')+'</span></button>';
+  },
+
   render: function() {
     var pg = Utils.get('pg-salary');
     if (!pg) return;
@@ -28,14 +36,15 @@ var Salary = {
       + '<div><div class="page-title">Salary & Payroll</div>'
       + '<div class="page-sub">' + month + '</div></div>'
       + '<div class="page-actions">'
+      + Salary._eye()
       + '<button class="btn-primary btn-sm" onclick="Salary.openAddEmployee()">＋ Employee</button>'
       + '</div></div>'
 
       + '<div class="sec"><div class="kpi-grid">'
       + '<div class="kpi" style="--kc:var(--g);--kibg:var(--gb)"><div class="kpi-icon">👥</div><div class="kpi-label">Active Staff</div><div class="kpi-value">'+active.length+'</div><div class="kpi-sub">employees</div></div>'
-      + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)"><div class="kpi-icon">📋</div><div class="kpi-label">Monthly Budget</div><div class="kpi-value">'+Utils.cur(totalBudget,cur)+'</div><div class="kpi-sub">this month</div></div>'
-      + '<div class="kpi" style="--kc:var(--ok);--kibg:var(--okb)"><div class="kpi-icon">✅</div><div class="kpi-label">Paid Out</div><div class="kpi-value">'+Utils.cur(totalPaid,cur)+'</div><div class="kpi-sub">'+payroll.length+' paid</div></div>'
-      + '<div class="kpi" style="--kc:var(--wa);--kibg:var(--wab)"><div class="kpi-icon">🏦</div><div class="kpi-label">Total Credit</div><div class="kpi-value">'+Utils.cur(totalCredit,cur)+'</div><div class="kpi-sub">outstanding</div></div>'
+      + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)"><div class="kpi-icon">📋</div><div class="kpi-label">Monthly Budget</div><div class="kpi-value">'+Salary._money(totalBudget,cur)+'</div><div class="kpi-sub">this month</div></div>'
+      + '<div class="kpi" style="--kc:var(--ok);--kibg:var(--okb)"><div class="kpi-icon">✅</div><div class="kpi-label">Paid Out</div><div class="kpi-value">'+Salary._money(totalPaid,cur)+'</div><div class="kpi-sub">'+payroll.length+' paid</div></div>'
+      + '<div class="kpi" style="--kc:var(--wa);--kibg:var(--wab)"><div class="kpi-icon">🏦</div><div class="kpi-label">Total Credit</div><div class="kpi-value">'+Salary._money(totalCredit,cur)+'</div><div class="kpi-sub">outstanding</div></div>'
       + '</div></div>'
 
       + '<div class="chips">'
@@ -84,10 +93,10 @@ var Salary = {
             + (e.status!=='active'?' <span style="font-size:9px;background:var(--erb);color:var(--er);padding:2px 6px;border-radius:99px">INACTIVE</span>':'')
             + '</div>'
             + '<div class="list-meta">'+Utils.esc(e.role||'Employee')+(e.phone?' · '+Utils.esc(e.phone):'')+'</div>'
-            + (loanBal>0 ? '<div class="list-meta" style="color:var(--wa);font-size:11px">🏦 '+loanCount+' credit'+(loanCount!==1?'s':'')+' · Balance: '+Utils.cur(loanBal,cur)+'</div>' : '')
+            + (loanBal>0 ? '<div class="list-meta" style="color:var(--wa);font-size:11px">🏦 '+loanCount+' credit'+(loanCount!==1?'s':'')+' · Balance: '+Salary._money(loanBal,cur)+'</div>' : '')
             + '</div>'
             + '<div class="list-right">'
-            + '<div class="list-val">'+Utils.cur(e.salary||0,cur)+'</div>'
+            + '<div class="list-val">'+Salary._money(e.salary||0,cur)+'</div>'
             + '<div style="font-size:10px;color:var(--t3)">/ month</div>'
             + '<div class="list-actions">'
             + '<button class="btn-ghost btn-sm btn-icon" onclick="Salary.openEditEmployee(\''+e.id+'\')">✏️</button>'
@@ -511,10 +520,10 @@ var Salary = {
             + '<div class="list-info">'
             + '<div class="list-name">'+Utils.esc(emp?emp.name:'Unknown')+'</div>'
             + '<div class="list-meta">'+Utils.esc(p.method||'Cash')+' · '+Utils.date(p.date)+'</div>'
-            + (p.loanDeduction>0?'<div class="list-meta" style="color:var(--wa)">Credit deducted: −'+Utils.cur(p.loanDeduction,cur)+'</div>':'')
+            + (p.loanDeduction>0?'<div class="list-meta" style="color:var(--wa)">Credit deducted: −'+Salary._money(p.loanDeduction,cur)+'</div>':'')
             + '</div>'
             + '<div class="list-right">'
-            + '<div class="list-val">'+Utils.cur(p.netPay||p.amount,cur)+'</div>'
+            + '<div class="list-val">'+Salary._money(p.netPay||p.amount,cur)+'</div>'
             + '<span class="badge badge-ok">PAID</span>'
             + '<div class="list-actions"><button class="btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();Salary.printPayslip(\''+p.employeeId+'\',\''+p.id+'\')">🖨</button></div>'
             + '</div></div>';
@@ -549,7 +558,7 @@ var Salary = {
 
     el.innerHTML = '<div class="sec">'
       + '<div style="display:flex;justify-content:space-between;align-items:center;padding:0 0 12px">'
-      + '<div style="font-size:13px;color:var(--t2)">Total outstanding: <strong style="color:var(--wa)">'+Utils.cur(totalOutstanding,cur)+'</strong></div>'
+      + '<div style="font-size:13px;color:var(--t2)">Total outstanding: <strong style="color:var(--wa)">'+Salary._money(totalOutstanding,cur)+'</strong></div>'
       + '<button class="btn-primary btn-sm" onclick="Salary.openAddCredit(\'\')">＋ Add Credit</button>'
       + '</div>'
       // Per-employee cards
@@ -576,7 +585,7 @@ var Salary = {
                     return '<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--bd);font-size:11px">'
                       + '<div><span style="color:'+hColor+';font-weight:700">'+hIcon+'</span> '+Utils.esc(h.note||h.action)+'</div>'
                       + '<div style="text-align:right">'
-                      + (h.amount>0?'<span style="font-weight:700;color:'+hColor+'">'+Utils.cur(h.amount,cur)+'</span> ':'')
+                      + (h.amount>0?'<span style="font-weight:700;color:'+hColor+'">'+Salary._money(h.amount,cur)+'</span> ':'')
                       + '<span style="color:var(--t3);margin-left:6px">'+Utils.date(h.date)+'</span>'
                       + '</div></div>';
                   }).join('')
@@ -594,15 +603,15 @@ var Salary = {
               + '</div>'
               // Amounts row
               + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:8px">'
-              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Original</div><div style="font-size:13px;font-weight:800">'+Utils.cur(l.amount,cur)+'</div></div>'
-              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Paid</div><div style="font-size:13px;font-weight:800;color:var(--ok)">'+Utils.cur(l.paid||0,cur)+'</div></div>'
-              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Balance</div><div style="font-size:13px;font-weight:800;color:'+(isPaid?'var(--ok)':'var(--wa)')+'">'+Utils.cur(l.balance||0,cur)+'</div></div>'
+              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Original</div><div style="font-size:13px;font-weight:800">'+Salary._money(l.amount,cur)+'</div></div>'
+              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Paid</div><div style="font-size:13px;font-weight:800;color:var(--ok)">'+Salary._money(l.paid||0,cur)+'</div></div>'
+              + '<div style="background:var(--bg2);border-radius:8px;padding:7px;text-align:center"><div style="font-size:9px;color:var(--t3);text-transform:uppercase">Balance</div><div style="font-size:13px;font-weight:800;color:'+(isPaid?'var(--ok)':'var(--wa)')+'">'+Salary._money(l.balance||0,cur)+'</div></div>'
               + '</div>'
               // Progress bar
               + '<div style="background:var(--bd);border-radius:99px;height:6px;margin-bottom:6px">'
               + '<div style="background:'+(isPaid?'var(--g)':'var(--ok)')+';border-radius:99px;height:6px;width:'+pctPaid+'%;transition:width .4s"></div>'
               + '</div>'
-              + '<div style="font-size:10px;color:var(--t3);margin-bottom:8px">'+pctPaid+'% repaid · Monthly deduction: '+Utils.cur(l.monthlyDeduction||l.amount,cur)+'</div>'
+              + '<div style="font-size:10px;color:var(--t3);margin-bottom:8px">'+pctPaid+'% repaid · Monthly deduction: '+Salary._money(l.monthlyDeduction||l.amount,cur)+'</div>'
               // History
               + histHtml
               // Actions
@@ -620,7 +629,7 @@ var Salary = {
             + '</div>'
             + '<div style="text-align:right">'
             + '<div style="font-size:11px;color:var(--t3)">Outstanding</div>'
-            + '<div style="font-size:18px;font-weight:900;color:'+(empBal>0?'var(--wa)':'var(--ok)')+'">'+Utils.cur(empBal,cur)+'</div>'
+            + '<div style="font-size:18px;font-weight:900;color:'+(empBal>0?'var(--wa)':'var(--ok)')+'">'+Salary._money(empBal,cur)+'</div>'
             + '</div></div>'
             + '<button class="btn-ghost btn-sm" style="color:var(--g);border-color:rgba(212,168,67,.3);margin-bottom:10px" onclick="Salary.openAddCredit(\''+empId+'\')">＋ Add Credit</button>'
             + creditRows
@@ -1199,3 +1208,15 @@ var Salary = {
   },
 
 };
+
+// These open a window or printout full of amounts. While figures are hidden they ask for the
+// privacy PIN first, then carry on with what was tapped.
+['openEditEmployee', 'openAddCredit', 'openPayEmployee', 'viewHistory', 'openManualDeduction',
+ 'openStatementsFolder', '_reprintStatement', 'printPayslip'].forEach(function(name) {
+  var run = Salary[name];
+  Salary[name] = function() {
+    var args = arguments;
+    if (Privacy.masked()) { Privacy.openUnlock(null, function() { run.apply(Salary, args); }); return; }
+    return run.apply(Salary, args);
+  };
+});

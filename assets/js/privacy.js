@@ -1,8 +1,8 @@
 /* === privacy.js ===
    Privacy lock for the dashboard's profit figures (the Today's profit card, the "Today and this month"
    table and margins, the 7-day sales card, Top products today) and the Sales page totals
-   (Total Revenue, Collected, Outstanding).
-   Every other amount is always visible. One unlock shows both pages.
+   (Total Revenue, Collected, Outstanding), and every amount in Salary & Payroll.
+   Every other amount is always visible. One unlock shows all three pages.
    - Hidden ($••••) whenever the app opens; the eye button on the Net Profit card toggles them.
    - Showing them needs a privacy PIN (made once per device), the device's fingerprint / face, or the account password.
    - They hide again after 10 minutes without use, or when the app is left for more than 30 seconds. */
@@ -53,6 +53,8 @@ var Privacy = {
     this._lastActive = Date.now();
     if (typeof Modal !== 'undefined') Modal.close();
     this._refresh();
+    var next = this._next; this._next = null;
+    if (next) setTimeout(next, 300);   // after the unlock dialog has closed
     if (typeof Toast !== 'undefined') Toast.show('Figures shown — they hide again after 10 minutes', 'ok');
   },
 
@@ -116,8 +118,11 @@ var Privacy = {
   },
 
   // mode: 'pin' (enter PIN), 'create' (first time: make a PIN), 'password' (account password)
-  openUnlock: function(mode) {
+  // next: what to carry on with once unlocked. The dialog's own links pass only a mode, which keeps it.
+  _next: null,
+  openUnlock: function(mode, next) {
     if (StaffMode.deny()) return;
+    if (!mode) this._next = next || null;
     var self = this;
     this._bioSupported().then(function(ok) {
       var has = ok && !!self._bioId();
@@ -127,11 +132,11 @@ var Privacy = {
       var ico = function(n, s) { return Icons.svg(n, s); };
       var body = '<div class="pv-lock">' + ico('shield-lock', 30) + '</div>';
       if (mode === 'create') {
-        body += '<p class="pv-text">Create a privacy PIN to show your hidden figures (Dashboard and Sales). You\'ll use it (or your fingerprint) every time. It works on this device only.</p>'
+        body += '<p class="pv-text">Create a privacy PIN to show your hidden figures (Dashboard, Sales and Salary). You\'ll use it (or your fingerprint) every time. It works on this device only.</p>'
           + self._field('pv-pin', 'New PIN (4–6 digits)', '••••', true)
           + self._field('pv-pin2', 'Type the PIN again', '••••', true);
       } else {
-        body += '<p class="pv-text">Today\'s profit, sales and costs are hidden so people near your screen can\'t see them.</p>';
+        body += '<p class="pv-text">Profit, sales, costs and salaries are hidden so people near your screen can\'t see them.</p>';
         if (has) body += '<button class="btn-primary btn-full pv-bio" onclick="Privacy.unlockWithBiometric()">' + ico('fingerprint', 20) + '<span>Use fingerprint / face</span></button>'
           + '<div class="pv-or"><span>or</span></div>';
         body += mode === 'pin'
