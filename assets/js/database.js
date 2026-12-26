@@ -992,8 +992,10 @@ var DB = {
     this.getPayments().forEach(function(p){
       if (p.saleId && !saleIds[p.saleId]) return;            // its invoice was deleted
       var s = saleIds[p.saleId] || {}, inv = (s.invoiceNo || p.saleId || '') + (s.customer ? ' · ' + s.customer : '');
-      add((p.paidAt || p.date || ''), self._saleAcc(p, p.method), p.amount, p.note === 'Initial payment' ? 'sale' : 'collection',
-        (p.note === 'Initial payment' ? 'Sale ' : 'Payment received · ') + inv, p.id, p.paidAt);
+      // The payment made with the sale belongs to the invoice's date, even when the invoice was typed in later
+      var first = p.note === 'Initial payment';
+      add((first && s.date) || p.paidAt || p.date || '', self._saleAcc(p, p.method), p.amount, first ? 'sale' : 'collection',
+        (first ? 'Sale ' : 'Payment received · ') + inv, p.id, p.paidAt);
     });
     // Money out
     this.getExpenses().forEach(function(e){
