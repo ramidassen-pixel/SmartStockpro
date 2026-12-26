@@ -425,14 +425,18 @@ var Supply = {
     });
   },
 
+  removeFromGRNCart: function(i) { Supply._grnCart.splice(i,1); Supply._renderGRNCart(); },
+
   _renderGRNCart: function() {
     var el=Utils.get('grn-cart-wrap'); if(!el) return;
     var cur=DB.getSettings().currency||'$';
-    if(!Supply._grnCart.length){ el.innerHTML=''; return; }
+    if(!Supply._grnCart.length){ el.innerHTML='<div style="text-align:center;padding:14px;color:var(--t3);font-size:13px">No items added yet</div>'; Supply._grnBillTotal(); return; }
     el.innerHTML='<div style="font-size:10px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.08em;margin:10px 0 6px">Items to Receive</div>'
       +Supply._grnCart.map(function(item,i){
           return '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:10px 12px;margin-bottom:8px">'
-            +'<div style="font-size:13px;font-weight:700;color:var(--t1);margin-bottom:8px">'+Utils.esc(item.name)+'</div>'
+            +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">'
+            +'<span style="font-size:13px;font-weight:700;color:var(--t1);min-width:0">'+Utils.esc(item.name)+'</span>'
+            +'<button type="button" title="Remove this product" aria-label="Remove '+Supply._attr(item.name)+'" onclick="Supply.removeFromGRNCart('+i+')" style="flex-shrink:0;background:var(--erb);border:1px solid var(--erbd);color:var(--er);border-radius:99px;padding:5px 11px;cursor:pointer;font-size:12px;font-weight:700">✕ Remove</button></div>'
             +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">'
             +'<div><div style="font-size:9px;color:var(--t3);text-transform:uppercase;margin-bottom:4px">Qty Received</div>'
             +'<input type="number" value="'+item.receivedQty+'" min="0" oninput="Supply._grnCart['+i+'].receivedQty=parseInt(this.value)||0;Supply._grnBillTotal()" style="width:100%;font-size:14px;font-weight:700;background:var(--bg2);border:1.5px solid var(--bd2);border-radius:6px;padding:5px 8px;color:var(--ok)"></div>'
@@ -574,7 +578,7 @@ var Supply = {
           +'<div class="fg"><label class="fl">Received Date</label><input class="fi" id="grn-date" type="date" value="'+Supply._attr(g.date||'')+'"></div></div>'
           +'<div id="grn-cart-wrap"></div>'
           +'<div class="fg" style="margin-top:8px"><label class="fl">Delivery Note / Reference</label><input class="fi" id="grn-ref" value="'+Supply._attr(g.deliveryRef||'')+'"></div>'
-          +'<div style="font-size:12px;color:var(--t3)">Changing a quantity or cost price also corrects the stock'+(g.locationName?' in '+Utils.esc(g.locationName):'')+(g.billId?' and bill '+g.billId:'')+'.</div>',
+          +'<div style="font-size:12px;color:var(--t3)">Changing a quantity or cost price, or removing a product, also corrects the stock'+(g.locationName?' in '+Utils.esc(g.locationName):'')+(g.billId?' and bill '+g.billId:'')+'.</div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             +'<button class="btn-primary" style="flex:1" onclick="Supply.saveEditGRN(\''+id+'\')">💾 Update</button>',
     });
@@ -582,6 +586,7 @@ var Supply = {
   },
   saveEditGRN: function(id) {
     if (!Supply._allow('grn')) return;
+    if (!Supply._grnCart.length) { Toast.show('A delivery needs at least one product. To remove it all, delete the delivery','err'); return; }
     var data={ date: Utils.val('grn-date')||Utils.today(), deliveryRef: Utils.val('grn-ref'), items: Supply._grnCart.map(function(i){ return Object.assign({},i); }) };
     if (data.items.some(function(i){ return i.receivedQty<0||i.costPrice<0; })) { Toast.show('Quantities and prices cannot be negative','err'); return; }
     if (Utils.get('grn-supp')) {
