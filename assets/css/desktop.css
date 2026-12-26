@@ -288,3 +288,11 @@ html body { background:var(--bg); }
 .sm-role b { font-size:14px; color:var(--t1); }
 .sm-role span { font-size:11.5px; line-height:1.4; }
 .sm-role.on { border-color:var(--g); background:var(--gb); color:var(--g); }
+
+/* Employees: on phones the buttons go under the name */
+@media (max-width: 640px) {
+  .emp-row { flex-wrap:wrap; }
+  .emp-row .list-info { flex:1 1 0; min-width:0; }
+  .emp-row .list-right { flex:1 0 100%; min-width:0; text-align:left; }
+  .emp-row .list-actions { flex-wrap:wrap; justify-content:flex-start; }
+}

@@ -77,7 +77,7 @@ var Salary = {
           var empLoans = loans.filter(function(l){ return l.employeeId===e.id && l.status==='active'; });
           var loanBal  = empLoans.reduce(function(a,l){ return a+(parseFloat(l.balance)||0); },0);
           var loanCount= empLoans.length;
-          return '<div class="list-item">'
+          return '<div class="list-item emp-row">'
             + '<div class="list-icon" style="background:var(--inb);font-size:18px">👤</div>'
             + '<div class="list-info">'
             + '<div class="list-name">'+Utils.esc(e.name)
@@ -94,6 +94,7 @@ var Salary = {
             + '<button class="btn-ghost btn-sm" onclick="Salary.openAddCredit(\''+e.id+'\')" style="color:var(--wa)">＋ Credit</button>'
             + '<button class="btn-ghost btn-sm" onclick="Salary.viewHistory(\''+e.id+'\')" style="color:var(--in)">📋 History</button>'
             + '<button class="btn-ok btn-sm" onclick="Salary.openPayEmployee(\''+e.id+'\')">💰 Pay</button>'
+            + '<button class="btn-danger btn-sm" title="Delete employee" aria-label="Delete '+Utils.esc(e.name).replace(/"/g,'&quot;')+'" onclick="Salary.delEmployee(\''+e.id+'\')">🗑 Delete</button>'
             + '</div></div></div>';
         }).join('')
       + '</div></div>';
@@ -157,15 +158,48 @@ var Salary = {
   },
 
   updateEmployee: function(id) {
-    var emps=DB.getEmployees(); var idx=emps.findIndex(function(x){return x.id===id;}); if(idx<0) return;
-    emps[idx]=Object.assign({},emps[idx],{
-      name:Utils.val('ee-name')||emps[idx].name, role:Utils.val('ee-role'),
-      salary:parseFloat(Utils.val('ee-sal'))||emps[idx].salary,
+    var old=DB.getEmployees().find(function(x){return x.id===id;}); if(!old) return;
+    DB.updateEmployee(id,{   // also uploads, so the next sync doesn't undo the change
+      name:Utils.val('ee-name').trim()||old.name, role:Utils.val('ee-role'),
+      salary:parseFloat(Utils.val('ee-sal'))||old.salary,
       phone:Utils.val('ee-phone'), bank:Utils.val('ee-bank'),
       status:(Utils.get('ee-status')||{value:'active'}).value,
     });
-    DB.set('employees',emps);
     Toast.show('Updated ✓','ok'); Modal.close(); Salary.render();
+  },
+
+  // Someone with pay or credit records can only be made inactive: those records need the employee to show a name
+  _hasRecords: function(id) {
+    var mine=function(x){ return x.employeeId===id; };
+    return (DB.getPayroll()||[]).some(mine) || (DB.get('employeeLoans')||[]).some(mine);
+  },
+  delEmployee: function(id) {
+    if (!Perms.can('manage_payroll')) { Toast.show('No permission','err'); return; }
+    var e=DB.getEmployees().find(function(x){return x.id===id;}); if(!e) return;
+    var keep=Salary._hasRecords(id), off=e.status!=='active', name=Utils.esc(e.name);
+    Modal.open({
+      title: keep ? 'Can\'t delete '+name : 'Delete '+name+'?',
+      sub: Utils.esc(e.role||'Employee'), barColor:'var(--er)',
+      body: '<div style="font-size:13px;color:var(--t2);line-height:1.7">'
+          + (keep ? name+' has salary or credit records, and deleting would remove the name from them.'
+                    + (off ? ' This employee is already inactive.' : ' Make them inactive instead: they leave the Sold by and Switch user lists, and every record stays.')
+                  : 'This removes them from the employee list, Sold by and Switch user. Their past sales keep the name. This can\'t be undone.')
+          + '</div>',
+      footer: '<button class="btn-ghost"'+(keep&&off?' style="flex:1"':'')+' onclick="Modal.close()">'+(keep&&off?'Close':'Cancel')+'</button>'
+            + (keep ? (off ? '' : '<button class="btn-primary" style="flex:1" onclick="Salary._deactivate(\''+id+'\')">Make inactive</button>')
+                    : '<button class="btn-danger" style="flex:1" onclick="Salary._delConfirmed(\''+id+'\')">🗑 Delete</button>'),
+    });
+  },
+  _deactivate: function(id) {
+    if (!Perms.can('manage_payroll')) return;
+    DB.updateEmployee(id,{status:'inactive'});
+    Toast.show('Employee is now inactive','ok'); Modal.close(); Salary.render();
+  },
+  _delConfirmed: function(id) {
+    var e=DB.getEmployees().find(function(x){return x.id===id;});
+    if (!e || !Perms.can('manage_payroll') || Salary._hasRecords(id)) return;
+    DB.deleteEmployee(id);
+    Toast.show(e.name+' deleted','ok'); Modal.close(); Salary.render();
   },
 
   /* ══════════════════════════════════════════════════════
