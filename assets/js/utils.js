@@ -44,7 +44,7 @@ var Utils = {
       var result = '';
       var count = 0;
       for (var i = intPart.length - 1; i >= 0; i--) {
-        if (count > 0 && count % 3 === 0) result = ',' + result;
+        if (count > 0 && count % 3 === 0 && intPart[i] !== '-') result = ',' + result;
         result = intPart[i] + result;
         count++;
       }
