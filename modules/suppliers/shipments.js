@@ -43,7 +43,9 @@ var Shipments = {
         + '<div class="list-meta">' + Utils.date(sh.date) + (sh.supplier ? ' · ' + Utils.esc(sh.supplier) : '') + ' · ' + (sh.grnIds || []).length + ' deliveries</div>'
         + '<div class="list-meta" style="font-size:10px;color:var(--t3)">Goods ' + Utils.cur(goods, cur) + ' + costs ' + Utils.cur(costs, cur)
         + (goods ? ' (+' + (costs / goods * 100).toFixed(1) + '%)' : '') + '</div></div>'
-        + '<div class="list-right"><div class="list-val">' + Utils.cur(goods + costs, cur) + '</div>' + Shipments._badge(sh) + '</div></div>';
+        + '<div class="list-right"><div class="list-val">' + Utils.cur(goods + costs, cur) + '</div>' + Shipments._badge(sh)
+        + (sh.status !== 'applied' ? '<div class="list-actions">' + Supply._rowBtns('Shipments.openEdit(\'' + sh.id + '\')', 'Shipments.remove(\'' + sh.id + '\')') + '</div>' : '')
+        + '</div></div>';
     }).join('') + '</div></div>';
   },
 

@@ -1258,6 +1258,100 @@ var DB = {
     if (i > -1) { arr[i] = Object.assign({}, arr[i], data); this.save(); this._push('biz_grns', id, arr[i]); }
   },
 
+  // Correcting or deleting a delivery that is already in stock. The stock it added is put
+  // right at the location it went into, the average cost is worked out again, and its bill follows.
+  _grnQty: function(it) { return it.condition === 'Damaged' ? 0 : parseFloat(it.receivedQty) || 0; },
+  // Stock and cost price of a product just before this delivery, as {qty, cost}. Null when the
+  // cost price has changed again since: it can't be taken apart any more and is left alone.
+  _grnCostBase: function(g, it, p) {
+    var near = function(a, b){ return Math.abs((parseFloat(a) || 0) - (parseFloat(b) || 0)) < 0.00006; };
+    if (it.costBase) return near(p.cost, it.costBase.after) ? it.costBase : null;
+    var mv = (this.get('stockMovements') || []).find(function(m){ return m.type === 'grn' && m.refId === g.id && m.productId === it.id; });
+    if (!mv) return null;
+    var at = new Date(mv.createdAt).getTime();
+    var log = (Array.isArray(p.priceLog) ? p.priceLog : []).filter(function(l){ return l.field === 'cost' && new Date(l.at).getTime() > at - 2000; });
+    if (!log.length) return { qty: parseFloat(mv.qtyBefore) || 0, cost: parseFloat(p.cost) || 0 };   // the delivery didn't change it
+    if (log.length > 1 || new Date(log[0].at).getTime() > at + 2000 || !near(log[0].to, p.cost)) return null;
+    return { qty: parseFloat(mv.qtyBefore) || 0, cost: log[0].from };
+  },
+  // Why these quantities can't be saved, or ''. `items` = the corrected lines ([] = delete)
+  _grnStockError: function(g, items) {
+    var self = this, loc = g.location || this.mainLocationId();
+    var bad = (g.items || []).map(function(it){
+      var p = self.getProducts().find(function(x){ return x.id === it.id; }); if (!p) return '';
+      var now = items.find(function(x){ return x.id === it.id; });
+      var less = self._grnQty(it) - (now ? self._grnQty(now) : 0), have = self.stockAt(p, loc);
+      return less > have ? it.name + ': only ' + Utils.num(have) + ' left in ' + self.locationName(loc) + ', so ' + Utils.num(less) + ' can’t be taken out' : '';
+    }).filter(Boolean);
+    return bad[0] || '';
+  },
+  // Move stock and cost price from the old lines to the new ones. Returns the names whose cost price was left alone.
+  _grnRestock: function(g, items, note) {
+    var self = this, loc = g.location || this.mainLocationId(), kept = [];
+    (g.items || []).forEach(function(it){
+      var p = self.getProducts().find(function(x){ return x.id === it.id; }); if (!p) return;
+      var now = items.find(function(x){ return x.id === it.id; });
+      var was = self._grnQty(it), n = now ? self._grnQty(now) : 0;
+      if (was === n && (!n || (parseFloat(it.costPrice) || 0) === (parseFloat(now.costPrice) || 0))) return;
+      var base = was ? self._grnCostBase(g, it, p) : { qty: parseFloat(p.qty) || 0, cost: parseFloat(p.cost) || 0 };
+      var extra = {};
+      if (base) {
+        var q0 = Math.max(0, base.qty), avg = n > 0 ? (q0 * base.cost + n * (parseFloat(now.costPrice) || 0)) / (q0 + n) : base.cost;
+        avg = parseFloat(avg.toFixed(4));
+        extra = { cost: avg, _priceNote: note };
+        if (now) now.costBase = { qty: q0, cost: base.cost, after: avg };
+      } else kept.push(it.name);
+      self.changeStock(it.id, loc, n - was, { type: 'adjustment', refType: 'grn', refId: g.id, note: note }, extra);
+    });
+    return kept;
+  },
+  // Returns { error } or { kept: [product names whose cost price was left alone] }
+  correctGRN: function(id, data) {
+    var g = this.getGRNs().find(function(x){ return x.id === id; }); if (!g) return { error: 'Delivery not found' };
+    var items = data.items || g.items || [];
+    var sum = function(list){ return Math.round(list.reduce(function(a, i){ return a + (parseFloat(i.receivedQty) || 0) * (parseFloat(i.costPrice) || 0); }, 0) * 100) / 100; };
+    var changed = items.some(function(n, k){ var o = g.items[k]; return ['receivedQty','costPrice','condition'].some(function(f){ return n[f] !== o[f]; }); });
+    if (!changed) { delete data.items; this.updateGRN(id, data); return { kept: [] }; }
+    var sh = g.shipmentId ? this.getShipment(g.shipmentId) : null;
+    if (sh && sh.status === 'applied') return { error: 'The costs of shipment ' + (sh.ref || sh.id) + ' are already applied to this delivery, so its items can’t change' };
+    var err = this._grnStockError(g, items); if (err) return { error: err };
+    var total = sum(items), diff = total - (parseFloat(g.total) || 0);
+    var bill = g.billId ? this.getSupplierBills().find(function(b){ return b.id === g.billId; }) : null;
+    if (bill && Math.abs(diff) > 0.004) {
+      err = this.correctBill(bill.id, { goodsTotal: Math.round(((bill.goodsTotal != null ? parseFloat(bill.goodsTotal) : parseFloat(bill.total)) + diff) * 100) / 100,
+        total: (parseFloat(bill.total) || 0) + diff });
+      if (err) return { error: err };
+    }
+    var kept = this._grnRestock(g, items, 'Delivery ' + id + ' corrected');
+    this.updateGRN(id, Object.assign({}, data, { items: items, total: total }));
+    return { kept: kept };
+  },
+  // Why a delivery can't be deleted, or ''
+  grnDeleteError: function(g) {
+    var sh = g.shipmentId ? this.getShipment(g.shipmentId) : null;
+    if (sh) return sh.status === 'applied' ? 'The costs of shipment ' + (sh.ref || sh.id) + ' are already applied to this delivery, so it can’t be deleted'
+      : 'This delivery is in shipment ' + (sh.ref || sh.id) + '. Take it out of the shipment first';
+    var bill = g.billId ? this.getSupplierBills().find(function(b){ return b.id === g.billId; }) : null;
+    if (bill && this.billPaid(bill) > 0) return 'Its bill ' + bill.id + ' already has a payment. Delete the bill first';
+    if (bill && (bill.grnIds || []).length > 1) return 'Its bill ' + bill.id + ' also covers other deliveries. Delete the bill first';
+    return this._grnStockError(g, []);
+  },
+  // Deletes a delivery: takes its goods out of stock, and removes its (unpaid) bill
+  deleteGRN: function(id) {
+    var g = this.getGRNs().find(function(x){ return x.id === id; }); if (!g) return { error: 'Delivery not found' };
+    var err = this.grnDeleteError(g); if (err) return { error: err };
+    if (g.billId) this.deleteSupplierBill(g.billId);
+    var kept = this._grnRestock(g, [], 'Delivery ' + id + ' deleted');
+    this._data.grns = this.getGRNs().filter(function(x){ return x.id !== id; }); this.save();
+    this._pushDelete('biz_grns', id);
+    // Its purchase order is waiting for the goods again
+    if (g.poRef && !this.getGRNs().some(function(x){ return x.poRef === g.poRef; })) {
+      var po = this.getPurchaseOrders().find(function(x){ return x.id === g.poRef; });
+      if (po && po.status === 'Received') this.updatePurchaseOrder(po.id, { status: 'Sent' });
+    }
+    return { kept: kept };
+  },
+
   // ── Supplier Bills ────────────────────────────────────────────────────────
   getSupplierBills: function() { return this.get('supplierBills') || []; },
   addSupplierBill: function(b) {
@@ -1312,6 +1406,26 @@ var DB = {
     (bill.grnIds || []).forEach(function(g){ self.updateGRN(g, { billId: bill.id }); });
     if (bill.supplierId) this.recalcSupplier(bill.supplierId);
     return bill;
+  },
+  // Correct a bill; what was already paid on it stays paid. Returns an error text or ''.
+  correctBill: function(id, data) {
+    var b = this.getSupplierBills().find(function(x){ return x.id === id; });
+    if (!b) return 'Bill not found';
+    var paid = this.billPaid(b), upd = Object.assign({}, data), old = b.supplierId;
+    if (upd.total != null) {
+      var total = Math.round((parseFloat(upd.total) || 0) * 100) / 100;
+      if (total < paid - 0.004) return 'Bill ' + id + ' can’t be less than the ' + Utils.cur(paid, this.getSettings().currency || '$') + ' already paid on it';
+      var bal = Math.max(0, Math.round((total - paid) * 100) / 100);
+      Object.assign(upd, { total: total, balance: bal, status: bal <= 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid' });
+    }
+    this.updateSupplierBill(id, upd);
+    if (old) this.recalcSupplier(old);
+    if (upd.supplierId && upd.supplierId !== old) this.recalcSupplier(upd.supplierId);
+    return '';
+  },
+  // The shipment one of whose costs is this bill
+  billShipment: function(billId) {
+    return this.getShipments().find(function(sh){ return (sh.costs || []).some(function(c){ return c.billId === billId; }); });
   },
   // Record a payment on a bill; returns the amount actually applied
   payBill: function(billId, amount, method, date, note) {

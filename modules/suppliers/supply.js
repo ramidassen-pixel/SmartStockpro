@@ -32,6 +32,23 @@ var Supply = {
     Supply._renderTab();
   },
 
+  // Who may change what is recorded here (the server checks deliveries too, see guard_biz_grns)
+  _can: function(kind) {
+    return (kind==='grn'?['manage_inventory','manage_purchases']:['manage_purchases','manage_suppliers']).some(function(k){ return Perms.can(k); });
+  },
+  _allow: function(kind) {
+    if (Supply._can(kind)) return true;
+    Toast.show('You don’t have permission to change this — ask the owner','err'); return false;
+  },
+  // ✏️ and 🗑 on a list row; edit/del = the calls to make ('' = no button)
+  _rowBtns: function(edit, del) {
+    return (edit?'<button class="btn-ghost btn-sm btn-icon" title="Edit" aria-label="Edit" onclick="event.stopPropagation();'+edit+'">✏️</button>':'')
+      + (del?'<button class="btn-danger btn-sm btn-icon" title="Delete" aria-label="Delete" onclick="event.stopPropagation();'+del+'">🗑</button>':'');
+  },
+  // Text for value="…" (Utils.esc leaves quotes as they are)
+  _attr: function(t) { return Utils.esc(t).replace(/"/g,'&quot;'); },
+  _refresh: function() { if (Router.current==='suppliers') Suppliers.render(); else Supply.render(); },
+
   setTab: function(t) { Supply.tab = t; Supply.render(); },
 
   _renderTab: function() {
@@ -158,9 +175,9 @@ var Supply = {
         + '</div>'
         + '<div class="list-right"><div class="list-val">'+Utils.cur(po.total,cur)+'</div>'
         + '<span style="font-size:9px;padding:2px 8px;border-radius:99px;background:'+sc+'18;color:'+sc+';border:1px solid '+sc+'40;font-weight:700">'+po.status+'</span>'
-        + '<div class="list-actions">'
+        + '<div class="list-actions" style="flex-wrap:wrap;max-width:104px;margin-left:auto">'
         + (po.status!=='Received'&&po.status!=='Cancelled'?'<button class="btn-ok btn-sm" onclick="event.stopPropagation();Supply.openReceiveGRN(\''+po.id+'\')">📦 Receive</button>':'')
-        + '<button class="btn-danger btn-sm btn-icon" onclick="event.stopPropagation();Supply.deletePO(\''+po.id+'\')">🗑</button>'
+        + (Supply._can('po')?Supply._rowBtns(Supply._poOpen(po)?'Supply.openEditPO(\''+po.id+'\')':'', 'Supply.deletePO(\''+po.id+'\')'):'')
         + '</div></div></div>';
     }).join('');
 
@@ -169,28 +186,38 @@ var Supply = {
       : '<div class="sec"><div class="empty"><div class="empty-icon">📋</div><div class="empty-title">No purchase orders yet</div><div class="empty-sub">Tap "+ New PO" to order from a supplier</div></div></div>';
   },
 
-  openNewPO: function() {
+  // Goods not in yet: the order can still change
+  _poOpen: function(po) { return po.status!=='Received'&&po.status!=='Cancelled'; },
+  openEditPO: function(id) {
+    if (!Supply._allow('po')) return;
+    var po=DB.getPurchaseOrders().find(function(x){ return x.id===id; });
+    if (po && Supply._poOpen(po)) Supply.openNewPO(po);
+  },
+
+  openNewPO: function(po) {
     var suppliers = DB.getSuppliers();
     var products  = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
     var cur       = DB.getSettings().currency||'$';
     if (!suppliers.length) { Toast.show('Add a supplier first','warn'); return; }
-    Supply._poCart = [];
+    Supply._poCart = po ? (po.items||[]).map(function(i){ return Object.assign({},i); }) : [];
+    Supply._poEditId = po ? po.id : null;
 
     Modal.open({
-      title:'New Purchase Order', sub:'Order stock from a supplier', barColor:'var(--in)',
+      title:po?'Edit Purchase Order':'New Purchase Order', sub:po?po.id:'Order stock from a supplier', barColor:'var(--in)',
       body:'<div class="form-row">'
           +'<div class="fg"><label class="fl">Supplier *</label>'
-          +'<select class="fi" id="po-supp" onchange="Supply._onPOSuppChange(this)">'+QuickCreate.supplierOptions()+'</select></div>'
+          +'<select class="fi" id="po-supp" onchange="Supply._onPOSuppChange(this)">'+QuickCreate.supplierOptions(po&&po.supplierId)+'</select></div>'
           +'<div class="fg"><label class="fl">Expected Delivery</label>'
-          +'<input class="fi" id="po-exp" type="date" value="'+Utils.today()+'"></div></div>'
+          +'<input class="fi" id="po-exp" type="date" value="'+(po?Supply._attr(po.expectedDate||''):Utils.today())+'"></div></div>'
           +'<div class="fg"><label class="fl">Add Products</label>'
           +'<select class="fi" id="po-prod-sel" onchange="Supply.addToPOCart(this)">'+QuickCreate.productOptions()+'</select></div>'
           +'<div id="po-cart-wrap"><div style="text-align:center;padding:14px;color:var(--t3);font-size:13px">No items added yet</div></div>'
           +'<div id="po-total-wrap"></div>'
-          +'<div class="fg"><label class="fl">Notes</label><input class="fi" id="po-notes" placeholder="Any instructions..."></div>',
+          +'<div class="fg"><label class="fl">Notes</label><input class="fi" id="po-notes" value="'+Supply._attr(po&&po.notes||'')+'" placeholder="Any instructions..."></div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             +'<button class="btn-primary" style="flex:1" onclick="Supply.savePO()">💾 Save PO</button>',
     });
+    if (po) Supply._renderPOCart();
   },
 
   addToPOCart: function(sel) {
@@ -245,17 +272,18 @@ var Supply = {
     if(!Supply._poCart.length){ Toast.show('Add at least one product','err'); return; }
     var supp=DB.getSuppliers().find(function(s){ return s.id===suppId; });
     var total=Supply._poCart.reduce(function(a,i){ return a+(i.costPrice*i.qty); },0);
-    DB.addPurchaseOrder({
+    var data={
       supplier: supp?supp.name:'Unknown',
       supplierId: suppId,
       items: Supply._poCart.map(function(i){ return Object.assign({},i); }),
       total: total,
-      date: Utils.today(),
       expectedDate: Utils.val('po-exp'),
       notes: Utils.val('po-notes'),
-      status: 'Sent',
-    });
-    Toast.show('Purchase Order saved ✓','ok');
+    };
+    if (Supply._poEditId) DB.updatePurchaseOrder(Supply._poEditId, data);
+    else DB.addPurchaseOrder(Object.assign(data, { date: Utils.today(), status: 'Sent' }));
+    Toast.show(Supply._poEditId?'Purchase Order updated ✓':'Purchase Order saved ✓','ok');
+    Supply._poEditId=null;
     Modal.close();
     Supply.render();
   },
@@ -286,6 +314,7 @@ var Supply = {
             }).join('')
           +'</div>'+(po.notes?'<div style="font-size:12px;color:var(--t2);margin-top:10px;padding:10px;background:var(--bg3);border-radius:var(--r8)">'+Utils.esc(po.notes)+'</div>':''),
       footer:'<button class="btn-ghost" onclick="Modal.close()">Close</button>'
+            +(Supply._poOpen(po)&&Supply._can('po')?'<button class="btn-ghost" onclick="Modal.close();Supply.openEditPO(\''+id+'\')">✏️ Edit</button>':'')
             +(po.status!=='Received'&&po.status!=='Cancelled'?'<button class="btn-primary" style="flex:1" onclick="Modal.close();Supply.openReceiveGRN(\''+id+'\')">📦 Receive Stock</button>':''),
     });
   },
@@ -297,6 +326,7 @@ var Supply = {
   },
 
   deletePO: function(id) {
+    if (!Supply._allow('po')) return;
     confirmDel('Delete this purchase order?',function(){ DB.deletePurchaseOrder(id); Toast.show('Deleted','warn'); Supply.render(); });
   },
 
@@ -315,6 +345,7 @@ var Supply = {
         +'<div class="list-meta" style="font-size:10px;color:var(--t3)">'+(g.poRef?'PO: '+g.poRef:'Manual receive')+'</div></div>'
         +'<div class="list-right"><div class="list-val">'+Utils.cur(g.total,cur)+'</div>'
         +Supply._billBadge(g)
+        +(Supply._can('grn')?'<div class="list-actions">'+Supply._rowBtns('Supply.openEditGRN(\''+g.id+'\')','Supply.deleteGRN(\''+g.id+'\')')+'</div>':'')
         +'</div></div>';
     }).join('');
 
@@ -524,8 +555,58 @@ var Supply = {
             }).join('')
           +'</div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Close</button>'
+            +(Supply._can('grn')?'<button class="btn-ghost" onclick="Modal.close();Supply.openEditGRN(\''+g.id+'\')">✏️ Edit</button>':'')
             +(g.billId?'':'<button class="btn-primary" style="flex:1" onclick="Modal.close();Supply.openNewBill(\''+g.supplierId+'\',\''+g.id+'\')">🧾 Record its bill</button>'),
     });
+  },
+
+  // Correct a delivery: stock, cost price and its bill follow (DB.correctGRN)
+  openEditGRN: function(id) {
+    if (!Supply._allow('grn')) return;
+    var g=DB.getGRNs().find(function(x){ return x.id===id; }); if(!g) return;
+    Supply._grnCart=(g.items||[]).map(function(i){ return Object.assign({},i); });
+    Modal.open({
+      title:'Edit Delivery', sub:g.id, barColor:'var(--ok)',
+      body:'<div class="form-row">'
+          +'<div class="fg"><label class="fl">Supplier</label>'
+          +(g.billId?'<div class="fi" style="background:var(--bg3);color:var(--t2)">'+Utils.esc(g.supplier)+'</div>'
+            :'<select class="fi" id="grn-supp" onchange="Supply._onGRNSuppChange(this)">'+QuickCreate.supplierOptions(g.supplierId)+'</select>')+'</div>'
+          +'<div class="fg"><label class="fl">Received Date</label><input class="fi" id="grn-date" type="date" value="'+Supply._attr(g.date||'')+'"></div></div>'
+          +'<div id="grn-cart-wrap"></div>'
+          +'<div class="fg" style="margin-top:8px"><label class="fl">Delivery Note / Reference</label><input class="fi" id="grn-ref" value="'+Supply._attr(g.deliveryRef||'')+'"></div>'
+          +'<div style="font-size:12px;color:var(--t3)">Changing a quantity or cost price also corrects the stock'+(g.locationName?' in '+Utils.esc(g.locationName):'')+(g.billId?' and bill '+g.billId:'')+'.</div>',
+      footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+            +'<button class="btn-primary" style="flex:1" onclick="Supply.saveEditGRN(\''+id+'\')">💾 Update</button>',
+    });
+    Supply._renderGRNCart();
+  },
+  saveEditGRN: function(id) {
+    if (!Supply._allow('grn')) return;
+    var data={ date: Utils.val('grn-date')||Utils.today(), deliveryRef: Utils.val('grn-ref'), items: Supply._grnCart.map(function(i){ return Object.assign({},i); }) };
+    if (data.items.some(function(i){ return i.receivedQty<0||i.costPrice<0; })) { Toast.show('Quantities and prices cannot be negative','err'); return; }
+    if (Utils.get('grn-supp')) {
+      var supp=DB.getSuppliers().find(function(s){ return s.id===Utils.get('grn-supp').value; });
+      if(!supp){ Toast.show('Select a supplier','err'); return; }
+      data.supplierId=supp.id; data.supplier=supp.name;
+    }
+    var r=DB.correctGRN(id, data);
+    if(r.error){ Toast.show(r.error,'err'); return; }
+    Modal.close(); Supply._refresh();
+    Supply._grnDone('Delivery updated ✓', r.kept);
+  },
+  deleteGRN: function(id) {
+    if (!Supply._allow('grn')) return;
+    var g=DB.getGRNs().find(function(x){ return x.id===id; }); if(!g) return;
+    var err=DB.grnDeleteError(g); if(err){ Toast.show(err,'err'); return; }
+    confirmDel('Delete delivery '+id+'? Its goods are taken out of stock'+(g.billId?', and its bill '+g.billId+' is deleted too':'')+'.', function(){
+      var r=DB.deleteGRN(id);
+      if(r.error){ Toast.show(r.error,'err'); return; }
+      Supply._refresh();
+      Supply._grnDone('Delivery deleted', r.kept);
+    });
+  },
+  _grnDone: function(msg, kept) {
+    Toast.show(msg+(kept.length?' · check the cost price of '+kept.join(', ')+': it changed after this delivery, so it was left as it is':''), kept.length?'warn':'ok');
   },
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -548,8 +629,10 @@ var Supply = {
         +'<div class="list-right"><div class="list-val">'+Utils.cur(b.total,cur)+'</div>'
         +(b.balance>0?'<div style="font-size:10px;color:var(--wa);margin-top:2px">Bal: '+Utils.cur(b.balance,cur)+'</div>':'')
         +'<span style="font-size:9px;padding:2px 8px;border-radius:99px;background:'+sc+'18;color:'+sc+';border:1px solid '+sc+'40;font-weight:700">'+label+'</span>'
-        +(b.status!=='Paid'?'<button class="btn-ok btn-sm" style="margin-top:4px" onclick="event.stopPropagation();Supply.openPayBill(\''+b.id+'\')">💳 Pay</button>':'')
-        +'</div></div>';
+        +'<div class="list-actions" style="flex-wrap:wrap;max-width:104px;margin-left:auto">'
+        +(b.status!=='Paid'?'<button class="btn-ok btn-sm" onclick="event.stopPropagation();Supply.openPayBill(\''+b.id+'\')">💳 Pay</button>':'')
+        +(Supply._can('bill')?Supply._rowBtns('Supply.openEditBill(\''+b.id+'\')','Supply.deleteBill(\''+b.id+'\')'):'')
+        +'</div></div></div>';
     }).join('');
 
     el.innerHTML = bills.length
@@ -710,7 +793,71 @@ var Supply = {
                 +'<div class="list-right"><div class="list-val" style="color:var(--ok)">'+Utils.cur(p.amount,cur)+'</div></div></div>';
             }).join('')+'</div>':''),
       footer:'<button class="btn-ghost" onclick="Modal.close()">Close</button>'
+            +(Supply._can('bill')?'<button class="btn-ghost" onclick="Modal.close();Supply.openEditBill(\''+id+'\')">✏️ Edit</button>':'')
             +(b.status!=='Paid'?'<button class="btn-primary" style="flex:1" onclick="Modal.close();Supply.openPayBill(\''+id+'\')">💳 Pay Bill</button>':''),
+    });
+  },
+
+  openEditBill: function(id) {
+    if (!Supply._allow('bill')) return;
+    var b=DB.getSupplierBills().find(function(x){ return x.id===id; }); if(!b) return;
+    var cur=DB.getSettings().currency||'$', goods=(b.grnIds||[]).length>0, ship=DB.billShipment(id), paid=DB.billPaid(b);
+    var fixed=function(t){ return '<div class="fi" style="background:var(--bg3);color:var(--t2)">'+t+'</div>'; };
+    var note=function(t){ return '<div style="font-size:12px;color:var(--t3);margin-top:4px">'+t+'</div>'; };
+    Modal.open({
+      title:'Edit Supplier Bill', sub:b.id, barColor:'var(--wa)',
+      body:'<div class="fg"><label class="fl">Supplier</label>'
+          +(goods||ship?fixed(Utils.esc(b.supplier)):'<select class="fi" id="eb-supp">'+DB.getSuppliers().map(function(s){
+              return '<option value="'+s.id+'"'+(s.id===b.supplierId?' selected':'')+'>'+Utils.esc(s.name)+'</option>'; }).join('')
+            +(DB.getSuppliers().some(function(s){ return s.id===b.supplierId; })?'':'<option value="" selected>'+Utils.esc(b.supplier||'—')+'</option>')+'</select>')+'</div>'
+          +'<div class="form-row">'
+          +'<div class="fg"><label class="fl">Supplier Invoice Number</label><input class="fi" id="eb-ref" value="'+Supply._attr(b.ref||'')+'"></div>'
+          +'<div class="fg"><label class="fl">Invoice Date</label><input class="fi" id="eb-date" type="date" value="'+Supply._attr(b.date||'')+'"></div></div>'
+          +'<div class="fg"><label class="fl">Due Date</label><input class="fi" id="eb-due" type="date" value="'+Supply._attr(b.dueDate||'')+'"></div>'
+          +(ship?'<div class="fg"><label class="fl">Amount</label>'+fixed(Utils.cur(b.total,cur))+note('This is a cost of shipment '+Utils.esc(ship.ref||ship.id)+', so the amount is fixed.')+'</div>'
+            :goods?'<div class="fg"><label class="fl">Extra charges on the bill</label><input class="fi" id="eb-extra" type="number" min="0" step="0.01" value="'+(parseFloat(b.extraCharges)||0)+'">'
+              +note('Goods: '+Utils.cur((parseFloat(b.total)||0)-(parseFloat(b.extraCharges)||0),cur)+'. To change them, edit the delivery under Received (GRN).')+'</div>'
+            :'<div class="fg"><label class="fl">Amount *</label><input class="fi" id="eb-amt" type="number" min="0" step="0.01" value="'+(parseFloat(b.total)||0)+'"></div>')
+          +'<div class="fg"><label class="fl">Notes</label><input class="fi" id="eb-notes" value="'+Supply._attr(b.notes||'')+'"></div>'
+          +(paid>0?note(Utils.cur(paid,cur)+' is already paid on this bill and stays recorded.'):''),
+      footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
+            +'<button class="btn-primary" style="flex:1" onclick="Supply.saveEditBill(\''+id+'\')">💾 Update</button>',
+    });
+  },
+  saveEditBill: function(id) {
+    if (!Supply._allow('bill')) return;
+    var b=DB.getSupplierBills().find(function(x){ return x.id===id; }); if(!b) return;
+    var data={ ref: Utils.val('eb-ref'), date: Utils.val('eb-date')||b.date, dueDate: Utils.val('eb-due'), notes: Utils.val('eb-notes') };
+    var supp=Utils.get('eb-supp')&&DB.getSuppliers().find(function(s){ return s.id===Utils.get('eb-supp').value; });
+    if(supp){ data.supplierId=supp.id; data.supplier=supp.name; }
+    if(Utils.get('eb-extra')){
+      var extra=parseFloat(Utils.val('eb-extra')||0)||0;
+      if(extra<0){ Toast.show('Extra charges cannot be negative','err'); return; }
+      data.total=(parseFloat(b.total)||0)-(parseFloat(b.extraCharges)||0)+extra; data.extraCharges=extra;
+    } else if(Utils.get('eb-amt')){
+      var amt=parseFloat(Utils.val('eb-amt')||0);
+      if(!(amt>0)){ Toast.show('Enter the amount','err'); return; }
+      data.total=amt;
+    }
+    var err=DB.correctBill(id, data);
+    if(err){ Toast.show(err,'err'); return; }
+    Toast.show('Bill updated ✓','ok'); Modal.close(); Supply._refresh();
+  },
+  deleteBill: function(id) {
+    if (!Supply._allow('bill')) return;
+    var b=DB.getSupplierBills().find(function(x){ return x.id===id; }); if(!b) return;
+    var ship=DB.billShipment(id), paid=DB.billPaid(b), cur=DB.getSettings().currency||'$';
+    if(ship&&ship.status==='applied'){ Toast.show('This bill is a cost of shipment '+(ship.ref||ship.id)+', already applied to cost prices, so it can’t be deleted','err'); return; }
+    // Its payments go with it, so they must not belong to a closed day
+    var days=(Array.isArray(b.payments)?b.payments:paid>0?[{date:b.paidDate||b.date}]:[]).map(function(p){ return p.date; });
+    if(!days.every(function(d){ return DB.needOpenDay(d); })) return;
+    confirmDel('Delete bill '+id+' from '+(b.supplier||'this supplier')+'?'
+      +(paid>0?' The '+Utils.cur(paid,cur)+' paid on it is removed too, and goes back into your cash figures.':'')
+      +((b.grnIds||[]).length?' The goods stay in stock and show as not billed.':'')
+      +(ship?' It is also taken off shipment '+(ship.ref||ship.id)+'.':''), function(){
+      if(ship){ ship.costs=ship.costs.filter(function(c){ return c.billId!==id; }); DB.saveShipment(ship); }
+      DB.deleteSupplierBill(id);
+      Toast.show('Bill deleted','warn'); Supply._refresh();
     });
   },
 
