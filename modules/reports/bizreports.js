@@ -4,7 +4,8 @@
      • Stock      — what is in each location, value at cost, low stock per location
      • Cash flow  — per cash account: opening, money in / out by kind, closing (needs Cash Accounts)
      • Payables   — what is owed to suppliers and how overdue it is
-     • Profit     — sales, cost of goods sold (includes applied landed costs), expenses by category
+     • Profit     — sales, cost of goods sold (includes applied landed costs), expenses by category,
+                    salaries paid and allocated fixed costs (DB.profit, like every other page)
    Every tab can be exported as CSV. */
 var BizReports = {
   tab: 'stock',
@@ -224,35 +225,31 @@ var BizReports = {
   // ── 4. Profit ───────────────────────────────────────────────────────────
   _profit: function(el) {
     var cur = BizReports._cur(), r = BizReports._range();
-    var sales = DB.getSales().filter(function(s){ return s.date >= r[0] && s.date <= r[1] && s.status !== 'Void' && s.status !== 'Cancelled'; });
-    var rev = 0, cogs = 0, byProd = {};
+    var P = DB.profit(r[0], r[1]), sales = P.sales, rev = P.rev, cogs = P.cogs, gross = P.gross, net = P.net, byProd = {};
     sales.forEach(function(s){
-      rev += parseFloat(s.total) || 0;
       (s.items || []).forEach(function(i){
-        var q = parseFloat(i.qty) || 0, c = (parseFloat(i.cost) || 0) * q, v = (parseFloat(i.price) || 0) * q;
-        cogs += c;
-        var k = i.id || i.name;
+        var q = parseInt(i.qty) || 1, k = i.id || i.name;
         if (!byProd[k]) byProd[k] = { name: i.name, qty: 0, rev: 0, cost: 0 };
-        byProd[k].qty += q; byProd[k].rev += v; byProd[k].cost += c;
+        byProd[k].qty += q; byProd[k].rev += (parseFloat(i.price) || 0) * q; byProd[k].cost += (parseFloat(i.cost) || 0) * q;
       });
     });
-    var exps = DB.getExpenses().filter(function(e){ return e.date >= r[0] && e.date <= r[1]; });
-    var byCat = {}, expTot = 0;
-    exps.forEach(function(e){ var a = parseFloat(e.amount) || 0; byCat[e.category || 'Other'] = (byCat[e.category || 'Other'] || 0) + a; expTot += a; });
-    var pay = DB.getPayroll().filter(function(p){ var d = p.date || String(p.paidAt || '').slice(0, 10); return d >= r[0] && d <= r[1]; })
-      .reduce(function(a, p){ return a + (parseFloat(p.netPay || p.amount) || 0); }, 0);
-    if (pay) { byCat['Salaries (payroll)'] = (byCat['Salaries (payroll)'] || 0) + pay; expTot += pay; }
-    var gross = rev - cogs, net = gross - expTot;
+    var SAL = 'Salaries (payroll)', byCat = {};
+    P.expenses.forEach(function(e){ var k = e.category || 'Other'; byCat[k] = (byCat[k] || 0) + (parseFloat(e.amount) || 0); });
+    if (P.salary) byCat[SAL] = (byCat[SAL] || 0) + P.salary;
+    if (P.fixed) byCat['Allocated fixed costs'] = (byCat['Allocated fixed costs'] || 0) + P.fixed;
+    // Without See Salaries, the expense total leaves salaries out and says so
+    var salHidden = P.salary > 0 && !BizReports._can('view_salaries');
+    var expTot = salHidden ? P.manual + P.fixed : P.totalExp;
     var shipments = DB.getShipments().filter(function(s){ var d = String(s.appliedAt || '').slice(0, 10); return s.status === 'applied' && d >= r[0] && d <= r[1]; });
     var landed = shipments.reduce(function(a, s){ return a + DB.shipmentCostTotal(s); }, 0);
     var kpis = '<div class="sec"><div class="kpi-grid">'
       + BizReports._kpi('💰', 'Sales', Utils.cur(rev, cur), sales.length + ' invoices', 'var(--g)')
       + BizReports._kpi('📦', 'Gross profit', Utils.cur(gross, cur), rev ? (gross / rev * 100).toFixed(1) + '% of sales' : '', gross >= 0 ? 'var(--ok)' : 'var(--er)')
-      + BizReports._kpi('💸', 'Expenses', Utils.cur(expTot, cur), '', 'var(--er)')
+      + BizReports._kpi('💸', 'Expenses', Utils.cur(expTot, cur), salHidden ? 'Not counting salaries' : '', 'var(--er)')
       + BizReports._kpi(net >= 0 ? '📈' : '📉', 'Net profit', Utils.cur(net, cur), rev ? (net / rev * 100).toFixed(1) + '% of sales' : '', net >= 0 ? 'var(--ok)' : 'var(--er)')
       + '</div></div>';
     var pl = [['Sales', Utils.cur(rev, cur)], ['Cost of goods sold', '(' + Utils.cur(cogs, cur) + ')'], ['<b>Gross profit</b>', '<b>' + Utils.cur(gross, cur) + '</b>']]
-      .concat(Object.keys(byCat).sort(function(a, b){ return byCat[b] - byCat[a]; }).map(function(k){ return ['&nbsp;&nbsp;' + Utils.esc(k), (k === 'Salaries (payroll)' && !BizReports._can('view_salaries')) ? '— — —' : '(' + Utils.cur(byCat[k], cur) + ')']; }));
+      .concat(Object.keys(byCat).sort(function(a, b){ return byCat[b] - byCat[a]; }).map(function(k){ return ['&nbsp;&nbsp;' + Utils.esc(k), (k === SAL && salHidden) ? '— — —' : '(' + Utils.cur(byCat[k], cur) + ')']; }));
     var prods = Object.keys(byProd).map(function(k){ return byProd[k]; }).sort(function(a, b){ return (b.rev - b.cost) - (a.rev - a.cost); });
     var prodRows = prods.slice(0, 50).map(function(p){
       var gp = p.rev - p.cost;
@@ -268,7 +265,7 @@ var BizReports = {
       + BizReports._table([{ h: 'Product' }, { h: 'Sold', right: true }, { h: 'Sales', right: true }, { h: 'Cost', right: true }, { h: 'Gross profit', right: true }, { h: 'Margin', right: true }], prodRows)
       + (prods.length > 50 ? '<div style="font-size:11px;color:var(--t3);margin-top:6px">Top 50 of ' + prods.length + ' — the CSV has all.</div>' : '') + '</div>';
     BizReports._csv = [['Line', 'Amount'], ['Sales', BizReports._r2(rev)], ['Cost of goods sold', BizReports._r2(-cogs)], ['Gross profit', BizReports._r2(gross)]]
-      .concat(Object.keys(byCat).map(function(k){ return [k, BizReports._r2(-byCat[k])]; }))
+      .concat(Object.keys(byCat).map(function(k){ return [k, k === SAL && salHidden ? 'hidden' : BizReports._r2(-byCat[k])]; }))
       .concat([['Net profit', BizReports._r2(net)], [], ['Product', 'Sold', 'Sales', 'Cost', 'Gross profit']])
       .concat(prods.map(function(p){ return [p.name, p.qty, BizReports._r2(p.rev), BizReports._r2(p.cost), BizReports._r2(p.rev - p.cost)]; }));
   },

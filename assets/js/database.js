@@ -1486,28 +1486,57 @@ var DB = {
     this._pushDelete('biz_quotations', id);
   },
 
+  // ── Profit ────────────────────────────────────────────────────────────────
+  // The one profit calculation. Every page uses it, so the same dates give the same figures:
+  //   net profit = sales − cost of goods − expenses − salaries paid − fixed costs for every day they ran
+  // from / to: first and last day, both counted. opts.cogs / opts.fixed = false leave that cost out
+  // (the dashboard's own switches).
+  profit: function(from, to, opts) {
+    opts = opts || {};
+    var today = Utils.today(), n = function(v) { return parseFloat(v)||0; };
+    var r2 = function(v) { return Math.round(v*100)/100; };
+    var inP = function(d) { d = String(d||'').slice(0,10); return d >= from && d <= to; };
+    var sum = function(list, f) { return r2(list.reduce(function(a,x){ return a+f(x); }, 0)); };
+    var p = {};
+    p.sales    = this.getSales().filter(function(s){ return inP(s.date); });
+    p.expenses = this.getExpenses().filter(function(e){ return inP(e.date); });
+    p.payroll  = this.getPayroll().filter(function(x){ return inP(x.date || x.paidAt); });
+    // A fixed cost's daily share is its total divided by all its calendar days, so every day
+    // counts, Sundays too. Days still to come are not charged.
+    p.allocations = this.getAllocations().map(function(a){
+      var start = a.startDate > from ? a.startDate : from, end = [a.endDate || today, to, today].sort()[0];
+      var days  = !a.startDate || start > end ? 0 : Math.round((new Date(end)-new Date(start))/86400000)+1;
+      return { alloc: a, days: days, amount: n(a.daily)*days };
+    }).filter(function(x){ return x.days > 0; });
+    p.rev    = sum(p.sales, function(s){ return n(s.total); });
+    p.cogs   = opts.cogs === false ? 0 : sum(p.sales, function(s){
+      return (s.items||[]).reduce(function(b,i){ return b+n(i.cost)*(parseInt(i.qty)||1); }, 0);
+    });
+    p.gross  = r2(p.rev - p.cogs);
+    p.manual = sum(p.expenses, function(e){ return n(e.amount); });
+    p.salary = sum(p.payroll, function(x){ return n(x.netPay || x.amount); });
+    p.fixed  = opts.fixed === false ? 0 : sum(p.allocations, function(x){ return x.amount; });
+    p.totalExp = r2(p.manual + p.salary + p.fixed);
+    p.net    = r2(p.gross - p.totalExp);
+    return p;
+  },
+  // Profit of a whole month ('YYYY-MM')
+  monthProfit: function(ym, opts) { return this.profit(ym+'-01', this.monthEnd(ym), opts); },
+  // The real last day of a month: '2026-11' → '2026-11-30' (a made-up 31st would count a day too many)
+  monthEnd: function(ym) { return new Date(Date.UTC(+ym.slice(0,4), +ym.slice(5,7), 0)).toISOString().slice(0,10); },
+
   // ── Stats ─────────────────────────────────────────────────────────────────
   stats: function() {
-    var sales    = this.getSales();
-    var expenses = this.getExpenses();
     var products = this.getProducts();
     var today    = Utils.today();
-    var month    = today.slice(0,7);
-    var todaySales  = sales.filter(function(s){ return s.date===today; });
-    var monthSales  = sales.filter(function(s){ return s.date&&s.date.startsWith(month); });
-    var monthExp    = expenses.filter(function(e){ return e.date&&e.date.startsWith(month); });
-    var totalRev    = monthSales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var totalExp    = monthExp.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
+    var month    = this.monthProfit(today.slice(0,7));
+    var todaySales  = this.getSales().filter(function(s){ return s.date===today; });
     var todayRev    = todaySales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var totalCogs   = monthSales.reduce(function(a,s){ return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost||0)*parseInt(i.qty||1)); },0); }, 0);
     var lowStock    = products.filter(function(p){ return p.qty<=(p.lowLevel||5)&&p.status!=='inactive'; });
     var outStock    = products.filter(function(p){ return p.qty===0&&p.status!=='inactive'; });
-    var allocatedDaily = this.getAllocatedDailyTotal();
-    var trueNetProfit  = totalRev - totalExp - allocatedDaily;
-    return { totalRev:totalRev, totalExp:totalExp, todayRev:todayRev,
-      netProfit:totalRev-totalExp, trueNetProfit:trueNetProfit,
-      allocatedDaily:allocatedDaily, totalCogs:totalCogs,
-      grossProfit:totalRev-totalCogs, lowStock:lowStock, outStock:outStock,
-      todayCount:todaySales.length, monthCount:monthSales.length };
+    return { totalRev:month.rev, totalExp:month.manual, todayRev:todayRev,
+      netProfit:month.net, totalCogs:month.cogs, grossProfit:month.gross,
+      lowStock:lowStock, outStock:outStock,
+      todayCount:todaySales.length, monthCount:month.sales.length };
   },
 };
