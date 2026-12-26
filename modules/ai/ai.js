@@ -55,7 +55,6 @@ var AI = {
   // ── BUILD FULL BUSINESS DATA CONTEXT ────────────────────────────────────────
   _buildFullContext: function() {
     try {
-      var s        = DB.stats();
       var settings = DB.getSettings();
       var cur      = settings.currency || '$';
       var today    = Utils.today();
@@ -64,26 +63,14 @@ var AI = {
 
       var prods    = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
       var sales    = DB.getSales();
-      var expenses = DB.getExpenses();
       var custs    = DB.getCustomers();
       var suppliers= DB.getSuppliers();
       var payroll  = DB.getPayroll ? DB.getPayroll() : [];
-      var allocs   = DB.getAllocatedDaily ? DB.getAllocatedDaily() : [];
 
-      // Today
-      var todaySales  = sales.filter(function(s){ return s.date===today; });
-      var todayRev    = todaySales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); },0);
-      var todayExp    = expenses.filter(function(e){ return e.date===today; }).reduce(function(a,e){ return a+(parseFloat(e.amount)||0); },0);
-      var todayCOGS   = todaySales.reduce(function(a,s){ return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0); },0);
-      var allocDay    = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); },0);
-
-      // Month
-      var monthSales  = sales.filter(function(s){ return s.date&&s.date.startsWith(month); });
-      var monthRev    = monthSales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); },0);
-      var monthExp    = expenses.filter(function(e){ return e.date&&e.date.startsWith(month); }).reduce(function(a,e){ return a+(parseFloat(e.amount)||0); },0);
-      var monthCOGS   = monthSales.reduce(function(a,s){ return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0); },0);
-      var monthGross  = monthRev - monthCOGS;
-      var monthNet    = monthGross - monthExp - (allocDay*30);
+      // DB.profit is the calculation every page uses
+      var T = DB.profit(today, today), M = DB.monthProfit(month);
+      var todaySales = T.sales;
+      var pct = function(v) { return M.rev>0 ? (v/M.rev*100).toFixed(1) : 0; };
 
       // Payment methods
       var payMethods = {};
@@ -113,18 +100,17 @@ var AI = {
 
       // Expense categories this month
       var expCats = {};
-      expenses.filter(function(e){ return e.date&&e.date.startsWith(month); }).forEach(function(e){ expCats[e.category]=(expCats[e.category]||0)+(parseFloat(e.amount)||0); });
+      M.expenses.forEach(function(e){ expCats[e.category]=(expCats[e.category]||0)+(parseFloat(e.amount)||0); });
 
       // Stock value
       var stockValue = prods.reduce(function(a,p){ return a+(parseFloat(p.cost)||0)*(parseInt(p.qty)||0); },0);
       var lowStock   = prods.filter(function(p){ return p.qty<=(p.lowLevel||5)&&p.qty>0; });
       var outStock   = prods.filter(function(p){ return p.qty===0; });
 
-      // Cash available
-      var cashCollected = sales.filter(function(s){ return s.status==='Paid'; }).reduce(function(a,s){ return a+(parseFloat(s.total)||0); },0);
-      var partCollected = sales.filter(function(s){ return s.status==='Partial'; }).reduce(function(a,s){ return a+(parseFloat(s.amountPaid)||0); },0);
-      var salaryPaid    = payroll.reduce(function(a,p){ return a+(parseFloat(p.amount)||0); },0);
-      var cashAvail     = cashCollected + partCollected - monthExp - salaryPaid;
+      // Cash available: the money ledger of the Finance and Cash Accounts pages
+      var salaryPaid = payroll.reduce(function(a,p){ return a+(parseFloat(p.netPay||p.amount)||0); },0);
+      var ledger     = DB.cashLedger(DB.cashReady() ? undefined : '0000-01-01');
+      var cashSum    = function(kinds) { return ledger.reduce(function(a,l){ return !kinds || kinds.indexOf(l.kind)>=0 ? a+l.amount : a; },0); };
 
       var lines = [
         '=== BUSINESS INFORMATION ===',
@@ -135,32 +121,35 @@ var AI = {
         'Currency: ' + cur,
         '',
         '=== TODAY\'S PERFORMANCE ===',
-        'Today Sales: ' + cur + todayRev.toFixed(2) + ' (' + todaySales.length + ' transactions)',
-        'Today COGS: ' + cur + todayCOGS.toFixed(2),
-        'Today Gross Profit: ' + cur + (todayRev-todayCOGS).toFixed(2),
-        'Today Manual Expenses: ' + cur + todayExp.toFixed(2),
-        'Today Allocated Expenses: ' + cur + allocDay.toFixed(2) + '/day',
-        'Today Net Profit: ' + cur + (todayRev-todayCOGS-todayExp-allocDay).toFixed(2),
+        'Today Sales: ' + cur + T.rev.toFixed(2) + ' (' + todaySales.length + ' transactions)',
+        'Today COGS: ' + cur + T.cogs.toFixed(2),
+        'Today Gross Profit: ' + cur + T.gross.toFixed(2),
+        'Today Manual Expenses: ' + cur + T.manual.toFixed(2),
+        'Today Salaries Paid: ' + cur + T.salary.toFixed(2),
+        'Today Allocated Expenses: ' + cur + T.fixed.toFixed(2),
+        'Today Net Profit: ' + cur + T.net.toFixed(2),
         'Payment methods today: ' + JSON.stringify(payMethods),
         '',
         '=== THIS MONTH\'S PERFORMANCE ===',
-        'Month Revenue: ' + cur + monthRev.toFixed(2) + ' (' + monthSales.length + ' sales)',
-        'Month COGS: ' + cur + monthCOGS.toFixed(2),
-        'Month Gross Profit: ' + cur + monthGross.toFixed(2) + ' (' + (monthRev>0?((monthGross/monthRev)*100).toFixed(1):0) + '% margin)',
-        'Month Expenses: ' + cur + monthExp.toFixed(2),
-        'Month Net Profit: ' + cur + monthNet.toFixed(2) + ' (' + (monthRev>0?((monthNet/monthRev)*100).toFixed(1):0) + '% margin)',
+        'Month Revenue: ' + cur + M.rev.toFixed(2) + ' (' + M.sales.length + ' sales)',
+        'Month COGS: ' + cur + M.cogs.toFixed(2),
+        'Month Gross Profit: ' + cur + M.gross.toFixed(2) + ' (' + pct(M.gross) + '% margin)',
+        'Month Expenses: ' + cur + M.manual.toFixed(2),
+        'Month Salaries Paid: ' + cur + M.salary.toFixed(2),
+        'Month Allocated Expenses: ' + cur + M.fixed.toFixed(2),
+        'Month Net Profit: ' + cur + M.net.toFixed(2) + ' (' + pct(M.net) + '% margin)',
         '',
         '=== TOP PRODUCTS TODAY ===',
         topProds.map(function(p,i){ return (i+1)+'. '+p.name+': '+cur+p.rev.toFixed(2)+' ('+p.qty+' units, profit: '+cur+p.profit.toFixed(2)+')'; }).join('\n') || 'No sales today',
         '',
         '=== EXPENSE BREAKDOWN (MONTH) ===',
         Object.keys(expCats).map(function(k){ return k+': '+cur+expCats[k].toFixed(2); }).join('\n') || 'No expenses this month',
-        'Allocated (recurring): ' + cur + (allocDay*30).toFixed(2) + '/month (' + cur + allocDay.toFixed(2) + '/day)',
+        'Allocated (recurring), month so far: ' + cur + M.fixed.toFixed(2) + ' (today ' + cur + T.fixed.toFixed(2) + ')',
         '',
         '=== CASH & COLLECTIONS ===',
-        'Cash Available (est.): ' + cur + cashAvail.toFixed(2),
-        'Total Collected (Paid invoices): ' + cur + cashCollected.toFixed(2),
-        'Partial Payments Collected: ' + cur + partCollected.toFixed(2),
+        'Cash Available (est.): ' + cur + cashSum().toFixed(2),
+        'Collected at the time of sale: ' + cur + cashSum(['sale']).toFixed(2),
+        'Collected later on credit sales: ' + cur + cashSum(['collection']).toFixed(2),
         'Outstanding Customer Debt: ' + cur + totalDebt.toFixed(2),
         'Outstanding Supplier Debt: ' + cur + suppDebt.toFixed(2),
         'Net Receivable: ' + cur + (totalDebt-suppDebt).toFixed(2),
@@ -199,7 +188,7 @@ var AI = {
     var cost = AI._can('view_cost_profit'), sal = AI._can('view_salaries');
     return lines.filter(function(l){
       if (!cost && /COGS|Profit|Stock value \(at cost\)/.test(l)) return false;
-      if (!sal && /^Total salary paid|^Cash Available \(est\.\)/.test(l)) return false;
+      if (!sal && /^Total salary paid|^(Today|Month) Salaries Paid|^Cash Available \(est\.\)/.test(l)) return false;
       return true;
     }).map(function(l){
       // the top-products list is one line joined with \n
@@ -223,7 +212,7 @@ var AI = {
         'Out of stock (' + s.outStock.length + '): ' + s.outStock.slice(0,3).map(function(p){ return p.name; }).join(', '),
         'Total revenue this month: ' + cur + s.totalRev.toFixed(2),
         'Total expenses this month: ' + cur + s.totalExp.toFixed(2),
-        AI._can('view_cost_profit') ? 'Net profit: ' + cur + s.netProfit.toFixed(2) : '',
+        AI._can('view_cost_profit') ? 'Net profit this month: ' + cur + s.netProfit.toFixed(2) : '',
         'Today revenue: ' + cur + s.todayRev.toFixed(2) + ' (' + s.todayCount + ' sales)',
         'Total customers: ' + custs.length,
         'Total sales (all time): ' + sales.length,

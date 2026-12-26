@@ -36,7 +36,7 @@ var Finance = {
     if (Finance.period === 'year') return [y+'-01-01', y+'-12-31'];
     if (Finance.period === 'last') { m--; if (!m) { m = 12; y--; } }
     var ym = y+'-'+String(m).padStart(2,'0');
-    return [ym+'-01', ym+'-31'];
+    return [ym+'-01', DB.monthEnd(ym)];
   },
   _periodText: function() {
     var r = Finance._range(), t = Utils.today();
@@ -48,29 +48,10 @@ var Finance = {
   // Sales, costs and profit of the period. The page and the printout both use these.
   //   net profit = sales − cost of goods − expenses − salaries paid − fixed costs for every day they ran
   _figures: function() {
-    var r = Finance._range(), today = Utils.today(), n = function(v) { return parseFloat(v)||0; };
+    var r = Finance._range(), P = DB.profit(r[0], r[1]);   // the calculation every page uses
     var r2 = function(v) { return Math.round(v*100)/100; };
-    var inP = function(d) { d = String(d||'').slice(0,10); return d >= r[0] && d <= r[1]; };
-    var f = {};
-    f.sales      = DB.getSales().filter(function(s){ return inP(s.date); });
-    f.expenses   = DB.getExpenses().filter(function(e){ return inP(e.date); });
-    f.totalSales = r2(f.sales.reduce(function(a,s){ return a+n(s.total); }, 0));
-    f.totalCOGS  = r2(f.sales.reduce(function(a,s){
-      return a+(s.items||[]).reduce(function(b,i){ return b+n(i.cost)*(parseInt(i.qty)||1); }, 0);
-    }, 0));
-    f.grossProfit = r2(f.totalSales - f.totalCOGS);
-    f.manualExp  = r2(f.expenses.reduce(function(a,e){ return a+n(e.amount); }, 0));
-    f.salary     = r2(DB.getPayroll().filter(function(p){ return inP(p.date || p.paidAt); })
-      .reduce(function(a,p){ return a+n(p.netPay || p.amount); }, 0));
-    // A fixed cost's daily share is its total divided by all its calendar days, so every day counts
-    f.fixed      = r2(DB.getAllocations().reduce(function(a,x){
-      if (!x.startDate) return a;
-      var from = x.startDate > r[0] ? x.startDate : r[0];
-      var to   = [x.endDate || today, r[1], today].sort()[0];
-      return from > to ? a : a+n(x.daily)*(Math.round((new Date(to)-new Date(from))/86400000)+1);
-    }, 0));
-    f.totalExp   = r2(f.manualExp + f.salary + f.fixed);
-    f.netProfit  = r2(f.grossProfit - f.totalExp);
+    var f = { sales: P.sales, expenses: P.expenses, totalSales: P.rev, totalCOGS: P.cogs, grossProfit: P.gross,
+      manualExp: P.manual, salary: P.salary, fixed: P.fixed, totalExp: P.totalExp, netProfit: P.net };
     f.grossMargin = f.totalSales > 0 ? (f.grossProfit/f.totalSales*100).toFixed(1) : '0.0';
     f.netMargin   = f.totalSales > 0 ? (f.netProfit/f.totalSales*100).toFixed(1) : '0.0';
     var nc = Finance._noCost(f.sales);

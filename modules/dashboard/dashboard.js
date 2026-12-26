@@ -17,7 +17,6 @@ var Dashboard = {
     var month     = today.slice(0, 7);
     var now       = new Date();
     var hour      = now.getHours();
-    var dow       = now.getDay(); // 0=Sun
 
     // ── Role visibility ───────────────────────────────────────────────────
     // Follows the owner's Access screen: money needs View Reports or View Financial Data,
@@ -43,67 +42,25 @@ var Dashboard = {
     var allocEnabled = settings.allocEnabled !== false;
     var cogsEnabled  = settings.cogsEnabled  !== false;
 
-    // ── TODAY calculations ─────────────────────────────────────────────────
-    var allExpenses  = DB.getExpenses();
-    var allPayroll   = DB.getPayroll();
+    // ── Profit of today, this month and yesterday ─────────────────────────
+    // DB.profit is the calculation every page uses. The two switches only change this page.
+    var pOpts = { cogs: cogsEnabled, fixed: allocEnabled };
+    var pct   = function(v, rev) { return rev > 0 ? ((v/rev)*100).toFixed(1) : '0.0'; };
 
-    var todaySales   = sales.filter(function(s){ return s.date === today; });
-    var todayRev     = todaySales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var todayManExp  = allExpenses.filter(function(e){ return e.date===today; })
-                        .reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
+    var T = DB.profit(today, today, pOpts), M = DB.monthProfit(month, pOpts);
+    var todaySales = T.sales, todayRev = T.rev, todayCOGS = T.cogs, todayManExp = T.manual;
+    var todaySalary = T.salary, todayAlloc = T.fixed, todayGross = T.gross, todayNet = T.net;
+    var monthRev = M.rev, monthCOGS = M.cogs, monthManExp = M.manual;
+    var monthSalary = M.salary, monthAlloc = M.fixed, monthGross = M.gross, monthNet = M.net;
+    var monthNetMargin = pct(monthNet, monthRev), todayNetMargin = pct(todayNet, todayRev);
 
-    // COGS today — only if cogsEnabled
-    var rawTodayCOGS = todaySales.reduce(function(a,s){
-      return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0);
-    }, 0);
-    var todayCOGS = cogsEnabled ? rawTodayCOGS : 0;
+    // Salary amounts need See Salaries
+    var seeSalary = _perm('view_salaries');
+    function salMoney(val) { return seeSalary ? privMoney(val) : mask; }
 
-    // Allocated today — Mon–Sat only, only if allocEnabled
-    var rawAllocDay = s.allocatedDaily || 0;
-    var todayAlloc  = (allocEnabled && dow !== 0) ? rawAllocDay : 0;
-
-    // Gross Profit today = Sales − COGS
-    var todayGross = todayRev - todayCOGS;
-    // Net Profit today = Gross − ManExp − Alloc
-    var todayNet   = todayGross - todayManExp - todayAlloc;
-
-    // ── THIS MONTH calculations ────────────────────────────────────────────
-    var monthSales   = sales.filter(function(s){ return s.date && s.date.startsWith(month); });
-    var monthRev     = monthSales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var rawMonthCOGS = monthSales.reduce(function(a,s){
-      return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0);
-    }, 0);
-    var monthCOGS    = cogsEnabled ? rawMonthCOGS : 0;
-    var monthManExp  = allExpenses.filter(function(e){ return e.date && e.date.startsWith(month); })
-                        .reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-
-    // Working days Mon–Sat so far this month
-    var workDays = 0;
-    var d = new Date(now.getFullYear(), now.getMonth(), 1);
-    while (d <= now) { if (d.getDay() !== 0) workDays++; d.setDate(d.getDate()+1); }
-    var monthAlloc = (allocEnabled) ? rawAllocDay * workDays : 0;
-
-    var monthGross = monthRev - monthCOGS;
-    var monthNet   = monthGross - monthManExp - monthAlloc;
-    var monthGrossMargin = monthRev > 0 ? ((monthGross/monthRev)*100).toFixed(1) : '0.0';
-    var monthNetMargin   = monthRev > 0 ? ((monthNet/monthRev)*100).toFixed(1)   : '0.0';
-    var todayGrossMargin = todayRev  > 0 ? ((todayGross/todayRev)*100).toFixed(1) : '0.0';
-    var todayNetMargin   = todayRev  > 0 ? ((todayNet/todayRev)*100).toFixed(1)   : '0.0';
-
-    // ── Yesterday comparison ──────────────────────────────────────────────
-    var yest      = new Date(now); yest.setDate(yest.getDate()-1);
-    var yestStr   = yest.toISOString().slice(0,10);
-    var yestDow   = yest.getDay();
-    var yestSales = sales.filter(function(s){ return s.date===yestStr; });
-    var yestRev   = yestSales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); },0);
-    var yestCOGS  = cogsEnabled ? yestSales.reduce(function(a,s){
-      return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0);
-    }, 0) : 0;
-    var yestManExp = allExpenses.filter(function(e){ return e.date===yestStr; })
-                      .reduce(function(a,e){ return a+(parseFloat(e.amount)||0); },0);
-    var yestAlloc  = (allocEnabled && yestDow !== 0) ? rawAllocDay : 0;
-    var yestNet    = (yestRev-yestCOGS) - yestManExp - yestAlloc;
-    var netDiff    = todayNet - yestNet;
+    var yest    = new Date(today+'T12:00:00Z'); yest.setUTCDate(yest.getUTCDate()-1);
+    var yestStr = yest.toISOString().slice(0,10);
+    var netDiff = todayNet - DB.profit(yestStr, yestStr, pOpts).net;
 
     var compHtml = '';
     if (canSeeMoney) {
@@ -139,7 +96,7 @@ var Dashboard = {
 
     // ════════════════════════════════════════════════════════════════════
     // AREA 2 — TODAY'S PROFIT: the sum itself
-    //   Sales − Cost of goods − Expenses − Allocated = Profit
+    //   Sales − Cost of goods − Expenses − Salaries paid − Allocated = Profit
     //   The bar shows where today's sales money went.
     // ════════════════════════════════════════════════════════════════════
 
@@ -160,7 +117,7 @@ var Dashboard = {
 
     var heroHtml;
     if (canSeeMoney) {
-      var outTotal = todayCOGS + todayManExp + todayAlloc;
+      var outTotal = todayCOGS + T.totalExp;
       var base     = Math.max(todayRev, outTotal);
       function seg(v, c, name) {
         if (base <= 0 || v <= 0) return '';
@@ -171,13 +128,14 @@ var Dashboard = {
         : '<div class="dp-bar" role="img" aria-label="Of today\'s sales: '
             + (cogsEnabled?'cost of goods '+Utils.cur(todayCOGS,cur)+', ':'')
             + 'expenses '+Utils.cur(todayManExp,cur)+', '
+            + (todaySalary>0&&seeSalary?'salaries '+Utils.cur(todaySalary,cur)+', ':'')
             + (allocEnabled?'allocated '+Utils.cur(todayAlloc,cur)+', ':'')
             + (todayNet>=0?'profit '+Utils.cur(todayNet,cur):'a loss of '+Utils.cur(-todayNet,cur))+'">'
             + seg(todayCOGS,'var(--wa)','Cost of goods') + seg(todayManExp,'var(--er)','Expenses')
-            + seg(todayAlloc,'var(--in)','Allocated') + seg(todayNet,'var(--ok)','Profit')
+            + seg(todaySalary,'var(--pu)','Salaries paid') + seg(todayAlloc,'var(--in)','Allocated') + seg(todayNet,'var(--ok)','Profit')
           + '</div>';
 
-      var allocSub = !allocEnabled ? 'Not counted' : (dow===0 ? 'Not charged on Sundays' : privMoney(rawAllocDay)+' a day, Mon–Sat');
+      var allocSub = !allocEnabled ? 'Not counted' : 'Daily share of fixed costs';
       var minus = function(v) { return v > 0 ? '−'+privMoney(v) : privMoney(0); };
 
       heroHtml = '<section class="dp'+(todayNet<0?' loss':'')+'" aria-label="Today\'s profit">'
@@ -189,6 +147,7 @@ var Dashboard = {
         +   row('', 'transparent', 'Sales', todaySales.length+' sale'+(todaySales.length!==1?'s':''), privMoney(todayRev))
         +   row(sw('toggleCOGS',cogsEnabled,'cost of goods'), 'var(--wa)', 'Cost of goods', cogsEnabled?'':'Not counted', cogsEnabled?minus(todayCOGS):'—', !cogsEnabled)
         +   row('', 'var(--er)', 'Expenses', '', minus(todayManExp))
+        +   (todaySalary>0 ? row('', 'var(--pu)', 'Salaries paid', '', seeSalary ? minus(todaySalary) : mask) : '')
         +   row(sw('toggleAlloc',allocEnabled,'allocated expenses'), 'var(--in)', 'Allocated', allocSub, allocEnabled?minus(todayAlloc):'—', !allocEnabled)
         + '</div>'
         + '</section>';
@@ -224,9 +183,7 @@ var Dashboard = {
 
     var allocSubLabel = !allocEnabled
       ? 'Switched off, not counted'
-      : (dow===0
-          ? 'Sunday — not charged today'
-          : 'Mon–Sat · '+privMoney(rawAllocDay)+'/day ×'+workDays+' days');
+      : 'Charged for every day they run';
 
     var cogsSubLabel = !cogsEnabled ? 'Switched off, not counted' : '';
 
@@ -264,6 +221,9 @@ var Dashboard = {
 
       // Manual Expenses
       + dRow('Manual Expenses', privMoney(todayManExp), privMoney(monthManExp), 'var(--er)', 'var(--er)')
+
+      // Salaries paid
+      + (monthSalary>0 ? dRow('Salaries paid', salMoney(todaySalary), salMoney(monthSalary), 'var(--er)', 'var(--er)') : '')
 
       // Allocated Expenses — dims when OFF
       + dRow(

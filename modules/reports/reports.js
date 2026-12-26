@@ -4,21 +4,13 @@ var Reports = {
   dailyDate: '',
   view: 'financial', // 'financial' or 'daily'
 
-  // Cost of goods sold for a list of sales: cost × qty of every item.
-  // Same rule as the Dashboard, including the "cost of goods" on/off setting,
-  // so every page reports the same profit.
-  _cogs: function(sales) {
-    if (DB.getSettings().cogsEnabled === false) return 0;
-    return (sales||[]).reduce(function(a,s){
-      return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0);
-    }, 0);
-  },
-
   // ══════════════════════════════════════════════════════════════
   // MAIN RENDER — switches between Financial and Daily Report
   // ══════════════════════════════════════════════════════════════
   // Profit, cost of goods and margins need "See Cost Prices & Profit"
   _seeProfit: function() { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can('view_cost_profit'); },
+  // Salary amounts need "See Salaries"
+  _seeSalary: function() { return typeof Perms === 'undefined' || !Auth.currentUser || Perms.can('view_salaries'); },
 
   render: function() {
     var pg = Utils.get('pg-reports');
@@ -42,7 +34,6 @@ var Reports = {
     var settings = DB.getSettings();
     var cur      = settings.currency || '$';
     var sales    = DB.getSales();
-    var expenses = DB.getExpenses();
     var today    = Utils.today();
     var month    = today.slice(0, 7);
     var weekDate = new Date(); weekDate.setDate(weekDate.getDate() - 6);
@@ -55,44 +46,17 @@ var Reports = {
     var mask = '— — —';
 
     // Date range for current period
-    var filtered, expFiltered, fromStr, toStr;
-    if (this.period === 'today') {
-      fromStr = today; toStr = today;
-      filtered    = sales.filter(function(s){ return s.date === today; });
-      expFiltered = expenses.filter(function(e){ return e.date === today; });
-    } else if (this.period === 'week') {
-      fromStr = weekStr; toStr = today;
-      filtered    = sales.filter(function(s){ return s.date >= weekStr && s.date <= today; });
-      expFiltered = expenses.filter(function(e){ return e.date >= weekStr && e.date <= today; });
-    } else if (this.period === 'month') {
-      fromStr = month + '-01'; toStr = today;
-      filtered    = sales.filter(function(s){ return s.date && s.date.startsWith(month); });
-      expFiltered = expenses.filter(function(e){ return e.date && e.date.startsWith(month); });
-    } else if (this.period === 'year') {
-      var yr = today.slice(0,4);
-      fromStr = yr + '-01-01'; toStr = today;
-      filtered    = sales.filter(function(s){ return s.date && s.date.startsWith(yr); });
-      expFiltered = expenses.filter(function(e){ return e.date && e.date.startsWith(yr); });
-    } else {
-      fromStr = month + '-01'; toStr = today;
-      filtered    = sales.filter(function(s){ return s.date && s.date.startsWith(month); });
-      expFiltered = expenses.filter(function(e){ return e.date && e.date.startsWith(month); });
-    }
-
-    // ── Revenue & Profit ──
-    var rev     = filtered.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var cogs    = Reports._cogs(filtered);
-    var gross   = rev - cogs;
-    var manExp  = expFiltered.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var allocs  = DB.getAllocatedDaily();
-    var allocDay= allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
-    // Count days in period for total allocation
-    var pDays   = Math.max(1, Math.round((new Date(toStr) - new Date(fromStr)) / 86400000) + 1);
-    var allocTot= allocDay * pDays;
-    var totalExp= manExp + allocTot;
-    // Net profit = Gross profit (sales − cost of goods) − expenses
-    var net     = gross - totalExp;
+    // All money figures come from DB.profit, the calculation every page uses
+    var P = this.period === 'today' ? DB.profit(today, today)
+      : this.period === 'week' ? DB.profit(weekStr, today)
+      : this.period === 'year' ? DB.profit(today.slice(0,4)+'-01-01', today.slice(0,4)+'-12-31')
+      : DB.monthProfit(month);
+    var filtered = P.sales, expFiltered = P.expenses;
+    var rev = P.rev, cogs = P.cogs, gross = P.gross, manExp = P.manual, allocTot = P.fixed, net = P.net;
     var margin  = rev > 0 ? (net/rev*100).toFixed(1) : '0.0';
+    // Without See Salaries, the expense total leaves salaries out and says so
+    var salHidden = P.salary > 0 && !Reports._seeSalary();
+    var totalExp  = salHidden ? manExp + allocTot : P.totalExp;
 
     // ── Payment method breakdown ──
     var payMethods = {};
@@ -170,15 +134,16 @@ var Reports = {
       + plRow('Cost of Goods Sold', '('+Utils.cur(cogs,cur)+')', 'var(--er)')
       + plRow('GROSS PROFIT', Utils.cur(gross,cur), gross>=0?'var(--ok)':'var(--er)', true)
       + plRow('Manual Expenses', '('+Utils.cur(manExp,cur)+')', 'var(--er)')
+      + (P.salary>0 ? plRow('Salaries Paid', salHidden ? mask : '('+Utils.cur(P.salary,cur)+')', 'var(--er)') : '')
       + plRow('Allocated Expenses', '('+Utils.cur(allocTot,cur)+')', 'var(--wa)')
-      + plRow('Total Expenses', '('+Utils.cur(totalExp,cur)+')', 'var(--er)')
+      + (salHidden ? '' : plRow('Total Expenses', '('+Utils.cur(totalExp,cur)+')', 'var(--er)'))
       + plRow('NET PROFIT', Utils.cur(net,cur)+' ('+margin+'%)', net>=0?'var(--g)':'var(--er)', true)
       + '</div></div>';
 
     // ── KPI Cards ──
     var kpis = '<div class="sec"><div class="kpi-grid">'
       + '<div class="kpi" style="--kc:var(--g);--kibg:var(--gb)"><div class="kpi-icon">💰</div><div class="kpi-label">Revenue</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(rev,cur):mask)+'</div><div class="kpi-sub">'+filtered.length+' sales</div></div>'
-      + '<div class="kpi" style="--kc:var(--er);--kibg:var(--erb)"><div class="kpi-icon">💸</div><div class="kpi-label">Expenses</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(totalExp,cur):mask)+'</div></div>'
+      + '<div class="kpi" style="--kc:var(--er);--kibg:var(--erb)"><div class="kpi-icon">💸</div><div class="kpi-label">Expenses</div><div class="kpi-value">'+(canSeeMoney?Utils.cur(totalExp,cur):mask)+'</div>'+(salHidden?'<div class="kpi-sub">Not counting salaries</div>':'')+'</div>'
       + '<div class="kpi" style="--kc:'+(net>=0?'var(--ok)':'var(--er)')+';--kibg:'+(net>=0?'var(--okb)':'var(--erb)')+'"><div class="kpi-icon">'+(net>=0?'📈':'📉')+'</div><div class="kpi-label">Net Profit</div><div class="kpi-value">'+(canSeeProfit?Utils.cur(net,cur):mask)+'</div></div>'
       + '<div class="kpi" style="--kc:var(--in);--kibg:var(--inb)"><div class="kpi-icon">📊</div><div class="kpi-label">Margin</div><div class="kpi-value">'+(canSeeProfit?margin+'%':mask)+'</div></div>'
       + '</div></div>';
@@ -233,7 +198,7 @@ var Reports = {
 
     // ── Expense breakdown ──
     var expBreakHtml = canSeeMoney ? '<div class="sec"><div class="sec-title">💸 Expense Breakdown</div>'
-      + (Object.keys(expCats).length ? '<div class="card card-body">'
+      + (Object.keys(expCats).length || P.salary>0 || allocTot>0 ? '<div class="card card-body">'
           + Object.keys(expCats).sort(function(a,b){ return expCats[b]-expCats[a]; }).map(function(cat){
               var pct = Math.round((expCats[cat]/manExp)*100) || 0;
               return '<div style="margin-bottom:10px">'
@@ -243,6 +208,9 @@ var Reports = {
                 + '<div class="progress" style="height:5px"><div class="progress-fill" style="width:'+pct+'%;background:var(--er)"></div></div>'
                 + '</div>';
             }).join('')
+          + (P.salary>0?'<div style="border-top:1px solid var(--bd);padding-top:8px;margin-top:4px">'
+              + '<div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--t2)">Salaries paid</span><span style="color:var(--er);font-weight:700">'+(salHidden?mask:Utils.cur(P.salary,cur))+'</span></div>'
+              + '</div>':'')
           + (allocTot>0?'<div style="border-top:1px solid var(--bd);padding-top:8px;margin-top:4px">'
               + '<div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--wa)">Allocated (recurring)</span><span style="color:var(--wa);font-weight:700">'+Utils.cur(allocTot,cur)+'</span></div>'
               + '</div>':'')
@@ -303,15 +271,14 @@ var Reports = {
     var bizName  = settings.bizName  || 'SmartStock Pro';
     var d        = this.dailyDate;
     var user     = Auth.currentUser || {};
-    var sales    = DB.getSales().filter(function(s){ return s.date === d; });
-    var expenses = DB.getExpenses().filter(function(e){ return e.date === d; });
-    var allocs   = DB.getAllocatedDaily();
-    var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
-    var rev      = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var manExp   = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var cogs     = Reports._cogs(sales);
-    var net      = rev - cogs - manExp - allocDay;
-    var hasData  = sales.length > 0 || expenses.length > 0;
+    var P        = DB.profit(d, d);
+    var sales    = P.sales, expenses = P.expenses, rev = P.rev, manExp = P.manual, cogs = P.cogs, net = P.net;
+    var allocs   = P.allocations.map(function(x){ return x.alloc; }), allocDay = P.fixed;   // those running that day
+    var salary   = P.salary, seeSalary = Reports._seeSalary();
+    var salText  = seeSalary ? Utils.cur(salary,cur) : '— — —';
+    var grandExp = manExp + allocDay + (seeSalary ? salary : 0);
+    var grandLbl = salary>0 && !seeSalary ? ' (not counting salaries)' : '';
+    var hasData  = sales.length > 0 || expenses.length > 0 || salary > 0 || allocDay > 0;
 
     // Payment method totals
     var payTotals = {};
@@ -381,6 +348,8 @@ var Reports = {
         + '<span style="color:var(--t1);font-weight:700">Gross Profit</span><span style="color:var(--t1);font-weight:700">'+Utils.cur(rev-cogs,cur)+'</span></div>':'')
       + (manExp>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
         + '<span style="color:var(--t2)">Manual Expenses</span><span style="color:var(--er);font-weight:700">-'+Utils.cur(manExp,cur)+'</span></div>':'')
+      + (salary>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
+        + '<span style="color:var(--t2)">Salaries Paid</span><span style="color:var(--er);font-weight:700">'+(seeSalary?'-':'')+salText+'</span></div>':'')
       + (allocDay>0?'<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd);font-size:13px">'
         + '<span style="color:var(--wa)">Allocated Expenses</span><span style="color:var(--wa);font-weight:700">-'+Utils.cur(allocDay,cur)+'/day</span></div>':'')
       + (!seeProfit ? '' : '<div style="display:flex;justify-content:space-between;padding:8px 0;font-size:16px;font-weight:900;border-top:2px solid var(--bd2);margin-top:4px">'
@@ -459,11 +428,12 @@ var Reports = {
     var expSec = '<div class="sec"><div class="sec-title">💸 Expenses</div>'
       + (expenses.length?'<div class="card">'+expRows+'</div>':'')
       + (manExp>0?'<div style="display:flex;justify-content:space-between;padding:8px 14px;font-weight:700;font-size:13px"><span style="color:var(--t2)">Manual Total</span><span style="color:var(--er)">'+Utils.cur(manExp,cur)+'</span></div>':'')
+      + (salary>0?'<div style="display:flex;justify-content:space-between;padding:8px 14px;font-weight:700;font-size:13px"><span style="color:var(--t2)">Salaries Paid</span><span style="color:var(--er)">'+salText+'</span></div>':'')
       + (allocs.length?'<div style="margin-top:8px"><div style="font-size:11px;font-weight:700;color:var(--wa);text-transform:uppercase;letter-spacing:.1em;padding:0 2px 6px">🔒 Allocated (daily share)</div>'
         +'<div style="background:rgba(245,158,11,.05);border:1px solid rgba(245,158,11,.18);border-radius:var(--r10);overflow:hidden">'+allocRows+'</div>'
         +'<div style="display:flex;justify-content:space-between;padding:8px 2px;font-weight:700;font-size:13px"><span style="color:var(--wa)">Allocated Total</span><span style="color:var(--wa)">'+Utils.cur(allocDay,cur)+'</span></div>'
         +'</div>':'')
-      + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:2px solid var(--bd2);margin-top:4px"><span style="color:var(--t1)">Grand Total</span><span style="color:var(--er)">'+Utils.cur(manExp+allocDay,cur)+'</span></div>'
+      + '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;font-size:14px;border-top:2px solid var(--bd2);margin-top:4px"><span style="color:var(--t1)">Grand Total'+grandLbl+'</span><span style="color:var(--er)">'+Utils.cur(grandExp,cur)+'</span></div>'
       + '</div>';
 
     // ── Section: Credit summary ──
@@ -518,14 +488,13 @@ var Reports = {
     var fullDate = dateObj.toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
     var timeStr  = now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
 
-    var sales    = DB.getSales().filter(function(s){ return s.date === d; });
-    var expenses = DB.getExpenses().filter(function(e){ return e.date === d; });
-    var allocs   = DB.getAllocatedDaily();
-    var allocDay = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
-    var rev      = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var manExp   = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var cogs     = Reports._cogs(sales);
-    var net      = rev - cogs - manExp - allocDay;
+    var P        = DB.profit(d, d);
+    var sales    = P.sales, expenses = P.expenses, rev = P.rev, manExp = P.manual, cogs = P.cogs, net = P.net;
+    var allocs   = P.allocations.map(function(x){ return x.alloc; }), allocDay = P.fixed;   // those running that day
+    var salary   = P.salary, seeSalary = Reports._seeSalary();
+    var salText  = seeSalary ? Utils.cur(salary,cur) : '— — —';
+    var grandExp = manExp + allocDay + (seeSalary ? salary : 0);
+    var grandLbl = salary>0 && !seeSalary ? ' (not counting salaries)' : '';
     var products = DB.getProducts().filter(function(p){ return p.status!=='inactive'; });
     var lowStock = products.filter(function(p){ return p.qty<=(p.lowLevel||5); });
 
@@ -640,6 +609,7 @@ var Reports = {
       + (cogs>0&&Reports._seeProfit()?'<div class="sum-row"><span>Less: Cost of Goods Sold</span><span class="bold" style="color:#dc2626">-'+Utils.cur(cogs,cur)+'</span></div>'
         + '<div class="sum-row"><span class="bold">Gross Profit</span><span class="bold">'+Utils.cur(rev-cogs,cur)+'</span></div>':'')
       + (manExp>0?'<div class="sum-row"><span>Less: Manual Expenses</span><span class="bold" style="color:#dc2626">-'+Utils.cur(manExp,cur)+'</span></div>':'')
+      + (salary>0?'<div class="sum-row"><span>Less: Salaries Paid</span><span class="bold" style="color:#dc2626">'+(seeSalary?'-':'')+salText+'</span></div>':'')
       + (allocDay>0?'<div class="sum-row"><span>Less: Allocated Expenses</span><span class="bold" style="color:#d97706">-'+Utils.cur(allocDay,cur)+'</span></div>':'')
       + (Reports._seeProfit()?'<div class="sum-row total"><span>NET PROFIT TODAY</span><span style="color:'+(net>=0?'#065f46':'#dc2626')+'">'+Utils.cur(net,cur)+'</span></div>':'')
       + '</div>'
@@ -681,7 +651,8 @@ var Reports = {
           +'<tfoot><tr class="total-row"><td colspan="2">TOTAL ALLOCATED EXPENSES</td><td class="right">'+Utils.cur(allocDay,cur)+'</td></tr></tfoot>'
           +'</table>'
         :'')
-      + '<p style="font-weight:800;font-size:13px">Grand Total Expenses: '+Utils.cur(manExp+allocDay,cur)+'</p>'
+      + (salary>0?'<p style="font-size:12px;font-weight:700">Salaries Paid: '+salText+'</p>':'')
+      + '<p style="font-weight:800;font-size:13px">Grand Total Expenses'+grandLbl+': '+Utils.cur(grandExp,cur)+'</p>'
       // Section 5 — Credit Summary
       + (creditSales.length?
           '<h2>5. Credit Sales</h2>'
