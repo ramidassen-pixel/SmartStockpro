@@ -603,7 +603,7 @@ var Sales = {
     set('s-disc', parseFloat(dVal) > 0 ? dVal : '');
     SalesMethods.choose('s', s.payment);
     SalesMethods.sync('s', DB.getPaymentsForSale(s.id).find(function(p){ return p.note === 'Initial payment'; }) || s);
-    if (Utils.get('s-sold-by')) set('s-sold-by', DB.soldBy(s) || '');
+    this._setSeller(DB.soldBy(s));
     // Fully paid stays "full payment" (it follows the new total); otherwise show what was paid
     set('s-amt-paid', s.status === 'Paid' ? '' : (parseFloat(s.amountPaid)||0));
     set('s-notes', s.notes || '');
@@ -1302,18 +1302,66 @@ var Sales = {
 
   // "Sold by" choice on the sale form: the business's staff, the signed-in user picked by default
   _soldByField: function() {
-    var list = DB.staffList(), me = DB.staffMe();
+    var admin = StaffMode.canSwitch() && !StaffMode.active();
+    var options = this._sellerOptions();
+    if (!options && !admin) return '';
+    return '<div class="fg" style="margin-bottom:12px"><div class="sb-head"><label class="fl" for="s-sold-by">Sold by</label>'
+      + (admin ? '<button type="button" class="sb-pick" id="sb-pick" aria-expanded="false" aria-controls="sb-names" onclick="Sales.toggleSellers()">⚙ Choose names</button>' : '') + '</div>'
+      + '<select class="fi" id="s-sold-by">' + options + '</select>'
+      + (admin ? '<div id="sb-names" class="sb-names hidden"></div>' : '') + '</div>';
+  },
+  _sellerOptions: function() {
+    var list = DB.sellerList(), me = DB.staffMe();
     if (StaffMode.active()) {
-      // Every employee and team member, with the one using this device chosen. The signed-in owner is only listed if they are an employee
+      // The chosen names, plus always the one using this device, who is selected. The signed-in owner is only listed if they are an employee
       list = list.filter(function(x){ return x.id !== 'user:' + Auth.currentUser.id; });
       var same = list.find(function(x){ return x.name.toLowerCase() === me.name.toLowerCase(); });
       if (same) me = same; else list.unshift(me);
     }
-    if (!list.length) return '';
-    return '<div class="fg" style="margin-bottom:12px"><label class="fl">Sold by</label>'
-      + '<select class="fi" id="s-sold-by">' + (StaffMode.active() ? '' : '<option value="">Not set</option>')
-      + list.map(function(x){ return '<option' + (me && me.name === x.name ? ' selected' : '') + '>' + Utils.esc(x.name) + '</option>'; }).join('')
-      + '</select></div>';
+    if (!list.length && !StaffMode.canSwitch()) return '';
+    return (StaffMode.active() ? '' : '<option value="">Not set</option>')
+      + list.map(function(x){ return '<option' + (me && me.name === x.name ? ' selected' : '') + '>' + Utils.esc(x.name) + '</option>'; }).join('');
+  },
+  // Select a seller, adding the name if it is turned off or no longer on the list, so editing a sale never loses it
+  _setSeller: function(name) {
+    var el = Utils.get('s-sold-by');
+    if (!el) return;
+    if (name && !Array.from(el.options).some(function(o){ return o.value === name; })) el.add(new Option(name, name));
+    el.value = name || '';
+  },
+  // Owner/admin: choose who appears in "Sold by". Opens inside the form so nothing typed is lost
+  toggleSellers: function() {
+    var box = Utils.get('sb-names'), btn = Utils.get('sb-pick');
+    if (!box) return;
+    var open = box.classList.toggle('hidden') === false;
+    btn.setAttribute('aria-expanded', open); btn.textContent = open ? 'Done' : '⚙ Choose names';
+    if (open) this._paintSellers();
+  },
+  _paintSellers: function() {
+    var on = {}; DB.sellerList().forEach(function(x){ on[x.id] = true; });
+    var box = Utils.get('sb-names');
+    if (box) box.innerHTML = '<div class="sb-hint">Turn off anyone you don\'t want in Sold by. Their past sales stay the same.</div>'
+      + DB.staffList().map(function(x) {
+        var y = !!on[x.id];
+        return '<div class="pmm-row' + (y ? '' : ' off') + '"><div class="pmm-txt"><b>' + Utils.esc(x.name) + '</b></div>'
+          + '<button type="button" class="pmm-sw' + (y ? ' on' : '') + '" role="switch" aria-checked="' + y + '" aria-label="' + Utils.esc(x.name).replace(/"/g, '&quot;') + '" data-id="' + Utils.esc(x.id) + '" onclick="Sales.switchSeller(this.dataset.id)"><i></i></button></div>';
+      }).join('');
+  },
+  switchSeller: function(id) {
+    if (!StaffMode.canSwitch() || StaffMode.active()) return;
+    var who = DB.staffList().find(function(x){ return x.id === id; });
+    if (!who) return;
+    var on = !DB.sellerList().some(function(x){ return x.id === id; });
+    DB.setSeller(id, on);
+    var el = Utils.get('s-sold-by'), was = el ? el.value : '';
+    if (el) {
+      el.innerHTML = this._sellerOptions();
+      // A new sale drops a name just turned off; a sale being edited keeps its seller
+      this._setSeller(!on && was === who.name && !this._editId ? '' : was);
+    }
+    this._paintSellers();
+    var sw = Array.from(document.querySelectorAll('#sb-names .pmm-sw')).find(function(b){ return b.dataset.id === id; });
+    if (sw) sw.focus();
   },
 
   _setSaving: function(on) {

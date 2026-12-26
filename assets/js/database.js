@@ -824,6 +824,17 @@ var DB = {
     if (me && !seen[me.toLowerCase()]) out.push({ id: 'user:' + (Auth.currentUser.id || ''), name: me });
     return out;
   },
+  // The staff list without the names the owner turned off for "Sold by" (settings.soldByOff = ids).
+  // New people are on until turned off. staffList stays complete, so past sales keep their seller.
+  sellerList: function() {
+    var off = this.getSettings().soldByOff || [];
+    return this.staffList().filter(function(x){ return off.indexOf(x.id) < 0; });
+  },
+  setSeller: function(id, on) {
+    var off = (this.getSettings().soldByOff || []).filter(function(x){ return x !== id; });
+    if (!on) off.push(id);
+    this.saveSettings({ soldByOff: off });
+  },
   // Who sold this sale: the chosen "Sold by", else the person who entered it if they are on the staff list
   soldBy: function(s) {
     if (!s) return '';

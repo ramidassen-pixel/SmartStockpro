@@ -363,7 +363,7 @@ var ClosingReport = {
   // "Sold by" on the closing list: a staff choice while the day is open, plain text once it is closed
   _soldByCell: function(r, edit) {
     if (!edit || !r.id) return r.by ? Utils.esc(r.by) : '<span style="color:var(--wa)">Not set</span>';
-    var list = DB.staffList().map(function(x){ return x.name; });
+    var list = DB.sellerList().map(function(x){ return x.name; });
     if (r.by && list.indexOf(r.by) < 0) list.unshift(r.by);
     return '<select class="fi" aria-label="Sold by for invoice ' + Utils.esc(r.no) + '" '
       + 'onchange="ClosingReport.setSoldBy(\'' + Utils.esc(r.id) + '\',this.value)" '

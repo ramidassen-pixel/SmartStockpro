@@ -296,3 +296,13 @@ html body { background:var(--bg); }
   .emp-row .list-right { flex:1 0 100%; min-width:0; text-align:left; }
   .emp-row .list-actions { flex-wrap:wrap; justify-content:flex-start; }
 }
+
+/* Sold by: choose which names appear */
+.sb-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.sb-pick { min-height:32px; padding:4px 8px; font-size:12px; font-weight:700; color:var(--g); background:none; border:0; border-radius:8px; cursor:pointer; }
+.sb-pick:hover { background:var(--gb); }
+.sb-pick:focus-visible { outline:2px solid var(--g); outline-offset:2px; }
+.sb-names { margin-top:8px; padding:4px 14px; border:1px solid var(--bd2); border-radius:12px; }
+.sb-names .pmm-row { min-height:46px; padding:6px 0; }
+.sb-names .pmm-row:last-child { border-bottom:0; }
+.sb-hint { font-size:11.5px; color:var(--t3); line-height:1.45; padding:8px 0 4px; }
