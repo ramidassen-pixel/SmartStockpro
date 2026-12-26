@@ -463,8 +463,10 @@ var Sales = {
         + '<div class="fg" style="margin:0"><label class="fl">Customer Name</label>'
         + '<div style="position:relative">'
         + '<input class="fi" id="s-cust-name" placeholder="Type name or phone..." '
-        + 'oninput="Sales.onCustNameInput(this.value)" autocomplete="off" style="font-weight:600">'
-        + '<div id="s-cust-suggestions" style="position:absolute;top:100%;left:0;right:0;'
+        + 'oninput="Sales.onCustNameInput(this.value)" onblur="Sales._hideCustList()" '
+        + 'onkeydown="if(event.key===\'Escape\'&&Sales._hideCustList()){event.stopPropagation();event.preventDefault()}" autocomplete="off" style="font-weight:600">'
+        // The list closes when the name box is left; mousedown keeps the focus there while a customer is being picked
+        + '<div id="s-cust-suggestions" onmousedown="event.preventDefault()" style="position:absolute;top:100%;left:0;right:0;'
         + 'background:var(--bg2);border:1px solid var(--bd2);border-radius:0 0 var(--r10) var(--r10);'
         + 'z-index:200;max-height:200px;overflow-y:auto;display:none;box-shadow:var(--sh2)"></div>'
         + '</div>'
@@ -719,6 +721,12 @@ var Sales = {
 
 
   // ── CUSTOMER AUTO-SUGGEST + INFO PANEL ────────────────────────────────────
+  // Returns true if the list was open
+  _hideCustList: function() {
+    var sugg = Utils.get('s-cust-suggestions'), open = !!sugg && sugg.style.display !== 'none';
+    if (open) sugg.style.display = 'none';
+    return open;
+  },
   onCustNameInput: function(val) {
     var sugg = Utils.get('s-cust-suggestions');
     var info = Utils.get('s-cust-info');
@@ -728,7 +736,7 @@ var Sales = {
     var tag = Utils.get('s-cust-tag'); if (tag) tag.style.display = 'none';
     Sales._custShortNote();
     var q = (val||'').toLowerCase().trim();
-    if (!q) { sugg.style.display='none'; if(info) info.style.display='none'; return; }
+    if (!q || q === 'walk-in customer') { sugg.style.display='none'; if(info) info.style.display='none'; return; }
     var custs = DB.getCustomers();
     var matches = custs.filter(function(c){
       return (c.name||'').toLowerCase().includes(q)
@@ -737,9 +745,13 @@ var Sales = {
     }).slice(0, 8);
     sugg.innerHTML = '';
     if (!matches.length) {
-      sugg.innerHTML = '<div style="padding:10px 14px;font-size:12px;color:var(--t3)">No customer found — a new customer record will be created on save</div>'
-        + '<div onclick="Sales.selectWalkin()" style="padding:10px 14px;font-size:12px;font-weight:600;color:var(--g);cursor:pointer;border-top:1px solid var(--bd)">＋ Use as walk-in instead</div>';
-      sugg.style.display = 'block';
+      // Shown under the box in its own space, so it never covers the invoice number
+      sugg.style.display = 'none';
+      if (tag && 'walk-in customer'.indexOf(q) !== 0) {
+        tag.innerHTML = '<div style="color:var(--t3);font-weight:400;line-height:1.45">New customer. The record is created when you save.</div>'
+          + '<button type="button" onclick="Sales.selectWalkin()" style="background:none;border:0;padding:8px 0 4px;font-size:12px;font-weight:600;color:var(--g);cursor:pointer">＋ Use as walk-in instead</button>';
+        tag.style.display = 'block';
+      }
     } else {
       // Build real DOM nodes (outerHTML would discard the click listeners)
       matches.forEach(function(c){
