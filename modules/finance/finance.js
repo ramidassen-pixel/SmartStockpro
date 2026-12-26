@@ -25,6 +25,66 @@ var Finance = {
     return r;
   },
 
+  // ── Period ────────────────────────────────────────────────────────────────
+  period: 'month',
+  PERIODS: [['month','This month'],['last','Last month'],['year','This year'],['all','All time']],
+  setPeriod: function(p) { Finance.period = p; Finance.render(); },
+  // First and last day of the chosen period
+  _range: function() {
+    var t = Utils.today(), y = parseInt(t.slice(0,4)), m = parseInt(t.slice(5,7));
+    if (Finance.period === 'all')  return ['', '9999-12-31'];
+    if (Finance.period === 'year') return [y+'-01-01', y+'-12-31'];
+    if (Finance.period === 'last') { m--; if (!m) { m = 12; y--; } }
+    var ym = y+'-'+String(m).padStart(2,'0');
+    return [ym+'-01', ym+'-31'];
+  },
+  _periodText: function() {
+    var r = Finance._range(), t = Utils.today();
+    if (Finance.period === 'all') return 'All time';
+    if (Finance.period === 'year') return r[0].slice(0,4)+', up to '+Utils.date(t);
+    return new Date(r[0]+'T12:00:00').toLocaleDateString('en-US', { month:'long', year:'numeric' })+(Finance.period === 'month' ? ', up to '+Utils.date(t) : '');
+  },
+
+  // Sales, costs and profit of the period. The page and the printout both use these.
+  //   net profit = sales − cost of goods − expenses − salaries paid − fixed costs for every day they ran
+  _figures: function() {
+    var r = Finance._range(), today = Utils.today(), n = function(v) { return parseFloat(v)||0; };
+    var r2 = function(v) { return Math.round(v*100)/100; };
+    var inP = function(d) { d = String(d||'').slice(0,10); return d >= r[0] && d <= r[1]; };
+    var f = {};
+    f.sales      = DB.getSales().filter(function(s){ return inP(s.date); });
+    f.expenses   = DB.getExpenses().filter(function(e){ return inP(e.date); });
+    f.totalSales = r2(f.sales.reduce(function(a,s){ return a+n(s.total); }, 0));
+    f.totalCOGS  = r2(f.sales.reduce(function(a,s){
+      return a+(s.items||[]).reduce(function(b,i){ return b+n(i.cost)*(parseInt(i.qty)||1); }, 0);
+    }, 0));
+    f.grossProfit = r2(f.totalSales - f.totalCOGS);
+    f.manualExp  = r2(f.expenses.reduce(function(a,e){ return a+n(e.amount); }, 0));
+    f.salary     = r2(DB.getPayroll().filter(function(p){ return inP(p.date || p.paidAt); })
+      .reduce(function(a,p){ return a+n(p.netPay || p.amount); }, 0));
+    // A fixed cost's daily share is its total divided by all its calendar days, so every day counts
+    f.fixed      = r2(DB.getAllocations().reduce(function(a,x){
+      if (!x.startDate) return a;
+      var from = x.startDate > r[0] ? x.startDate : r[0];
+      var to   = [x.endDate || today, r[1], today].sort()[0];
+      return from > to ? a : a+n(x.daily)*(Math.round((new Date(to)-new Date(from))/86400000)+1);
+    }, 0));
+    f.totalExp   = r2(f.manualExp + f.salary + f.fixed);
+    f.netProfit  = r2(f.grossProfit - f.totalExp);
+    f.grossMargin = f.totalSales > 0 ? (f.grossProfit/f.totalSales*100).toFixed(1) : '0.0';
+    f.netMargin   = f.totalSales > 0 ? (f.netProfit/f.totalSales*100).toFixed(1) : '0.0';
+    var nc = Finance._noCost(f.sales);
+    f.noCostRev = r2(nc.rev); f.noCostProds = nc.prods;
+    f.noCostPct = f.totalSales > 0 ? nc.rev/f.totalSales*100 : 0;
+    // Money received in the period, under the method it was really paid with
+    var by = {};
+    SalesMethods.lines(r).forEach(function(l){ if (l.key !== 'credit') by[l.key] = (by[l.key]||0)+l.amount; });
+    f.methods = SalesMethods.keys().filter(function(k){ return by[k] > 0; })
+      .map(function(k){ return { name: SalesMethods.meta(k).name, amount: r2(by[k]) }; });
+    f.collected = r2(f.methods.reduce(function(a,m){ return a+m.amount; }, 0));
+    return f;
+  },
+
   // Revenue from items sold without a cost price. Those add nothing to COGS, so profit looks
   // too high. A sale with no item lines counts in full; item shares are taken after discount.
   _noCost: function(sales) {
@@ -48,55 +108,21 @@ var Finance = {
     if (!pg) return;
     var settings  = DB.getSettings();
     var cur       = settings.currency || '$';
-    var user        = Auth.currentUser || {};
-    var role        = (user.role || 'owner').toLowerCase();
     // Follows the owner's Access screen (this page itself needs View Financial Data)
-    var canSeeMoney = Finance._can('view_financial');
     var seeProfit   = Finance._can('view_cost_profit');   // cost of goods, profit, margins
     var seeSalary   = Finance._can('view_salaries');      // salary totals
     var mask        = '— — —';
-    function showM(v) { return canSeeMoney ? Utils.cur(v, cur) : mask; }
-    function showPct(v) { return canSeeMoney ? (parseFloat(v)||0).toFixed(1)+'%' : mask; }
-    var sales     = DB.getSales();
-    var expenses  = DB.getExpenses();
-    var payroll   = DB.getPayroll();
-    var suppliers = DB.getSuppliers();
-    var allocs    = DB.getAllocatedDaily();
-    var allocTot  = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
+    var F = Finance._figures();
+    var sales = F.sales, expenses = F.expenses, totalSales = F.totalSales, totalCOGS = F.totalCOGS;
+    var grossProfit = F.grossProfit, grossMargin = F.grossMargin, netProfit = F.netProfit, netMargin = F.netMargin;
+    var manualExp = F.manualExp, allocTot = F.fixed;
 
-    // ── A. TOTAL SALES ───────────────────────────────────────────────────────
-    // All sales regardless of payment status
-    var totalSales = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-
-    // ── B. COGS — Quantity Sold × Cost Price per product ────────────────────
-    var totalCOGS = sales.reduce(function(a,s){
-      return a + (s.items||[]).reduce(function(b,item){
-        return b + (parseFloat(item.cost)||0) * (parseInt(item.qty)||1);
-      }, 0);
-    }, 0);
-
-    // ── B2. SALES WITH NO COST PRICE ──────────────────────────────────────────
-    // An item sold without a cost price adds nothing to COGS, so profit looks too high.
-    // Work out how much of revenue that is (a sale with no item lines counts fully).
-    var nc = Finance._noCost(sales), noCostRev = nc.rev, noCostProds = nc.prods;
-    var noCostPct    = totalSales > 0 ? noCostRev/totalSales*100 : 0;
+    // An item sold without a cost price adds nothing to COGS, so profit looks too high
+    var noCostRev = F.noCostRev, noCostProds = F.noCostProds, noCostPct = F.noCostPct;
     var costedRev    = totalSales - noCostRev;
     var costedMargin = costedRev > 0 ? ((costedRev-totalCOGS)/costedRev*100).toFixed(1) : null;
     var costWarn     = noCostPct >= 5;                   // under 5% the margins are close enough
-
-    // ── C. GROSS PROFIT ──────────────────────────────────────────────────────
-    var grossProfit = totalSales - totalCOGS;
-    var grossMargin = totalSales > 0 ? (grossProfit/totalSales*100).toFixed(1) : '0.0';
-
-    // ── D. TOTAL EXPENSES ────────────────────────────────────────────────────
-    // Manual expenses (all time)
-    var manualExp = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    // Allocated expenses daily total
-    var totalExp  = manualExp + allocTot;
-
-    // ── E. NET PROFIT ────────────────────────────────────────────────────────
-    var netProfit  = grossProfit - totalExp;
-    var netMargin  = totalSales > 0 ? (netProfit/totalSales*100).toFixed(1) : '0.0';
+    var tooHigh      = noCostPct >= 50;                  // most sales have no cost: the margin means nothing
 
     // ── F. CASH AVAILABLE ────────────────────────────────────────────────────
     // Taken from the same money ledger as the Cash Accounts page (DB.cashLedger), which counts
@@ -109,43 +135,20 @@ var Finance = {
     var expCashOut = cash.expenses, salaryPaid = cash.salary, supplierPaid = cash.supplier, otherMoves = cash.other;
     var totalCashIn = cash.totalIn, totalCashOut = cash.totalOut, cashAvailable = cash.balance;
 
-    // Payment method breakdown (money collected on sales)
-    var payMethods = { Cash:0, 'Mobile Money':0, 'Bank Transfer':0, Other:0 };
-    sales.forEach(function(s){
-      if (s.status === 'Paid' || s.status === 'Partial') {
-        var collected = s.status==='Paid' ? (parseFloat(s.total)||0) : (parseFloat(s.amountPaid)||0);
-        var method    = DB.methodName(s.payment);
-        if (payMethods[method] === undefined && DB.payMethod(method)) payMethods[method] = 0;
-        if (payMethods[method] !== undefined) payMethods[method] += collected;
-        else payMethods['Other'] = (payMethods['Other']||0) + collected;
-      }
-    });
-    var payTotal = Object.keys(payMethods).reduce(function(a,m){ return a+payMethods[m]; }, 0);
-
-    // All-time salary paid, for the salary summary
-    var salaryAllTime = payroll.reduce(function(a,p){ return a+(parseFloat(p.netPay || p.amount)||0); }, 0);
-
-    // Outstanding debt (credit still owed)
-    var creditOutstanding = sales.filter(function(s){ return s.status!=='Paid'; })
+    // Outstanding debt (credit still owed now, whatever the period)
+    var creditOutstanding = DB.getSales().filter(function(s){ return s.status!=='Paid'; })
       .reduce(function(a,s){ return a+(parseFloat(s.balance)||0); }, 0);
-
-    // This month data
-    var month     = Utils.today().slice(0,7);
-    var monthSales= sales.filter(function(s){ return s.date&&s.date.startsWith(month); });
-    var monthRev  = monthSales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var monthExp  = expenses.filter(function(e){ return e.date&&e.date.startsWith(month); })
-                     .reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
 
     // ── HERO CARDS (4 big cards) ─────────────────────────────────────────────
     var heroCards = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0 14px;margin-bottom:16px">'
       // Total Sales — Gold
       + Finance._heroCard('💰','TOTAL SALES',Utils.cur(totalSales,cur),sales.length+' invoices','var(--g)','var(--gb)','var(--g)')
       // Cash Available — Blue
-      + Finance._heroCard('💵','CASH AVAILABLE',Utils.cur(cashAvailable,cur),cashTracked?'Cash Accounts balance':'Estimate from records','var(--in)','var(--inb)','var(--in)')
+      + Finance._heroCard('💵','CASH AVAILABLE',Utils.cur(cashAvailable,cur),cashTracked?'Now, in Cash Accounts':'Now, estimate from records','var(--in)','var(--inb)','var(--in)')
       // Gross Profit — Green
-      + (!seeProfit ? '' : Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),grossMargin+'% margin'+(costWarn?' ⚠️':''),grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
+      + (!seeProfit ? '' : Finance._heroCard('📈','GROSS PROFIT',Utils.cur(grossProfit,cur),tooHigh?'⚠️ Too high: few sales have a cost':grossMargin+'% margin'+(costWarn?' ⚠️':''),grossProfit>=0?'var(--ok)':'var(--er)',grossProfit>=0?'var(--okb)':'var(--erb)',grossProfit>=0?'var(--ok)':'var(--er)')
       // Net Profit — Green or Red
-      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),netMargin+'% margin'+(costWarn?' ⚠️':''),netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)'))
+      + Finance._heroCard(netProfit>=0?'✅':'📉','NET PROFIT',Utils.cur(netProfit,cur),tooHigh?'⚠️ Too high: few sales have a cost':netMargin+'% margin'+(costWarn?' ⚠️':''),netProfit>=0?'var(--ok)':'var(--er)',netProfit>=0?'var(--okb)':'var(--erb)',netProfit>=0?'var(--ok)':'var(--er)'))
       + '</div>';
 
     // ── WARNING: SALES WITH NO COST PRICE ────────────────────────────────────
@@ -177,9 +180,10 @@ var Finance = {
       + plRow('Total Sales Revenue',          Utils.cur(totalSales,cur),  'var(--g)')
       + plRow('Cost of Goods Sold (COGS)',    '('+Utils.cur(totalCOGS,cur)+')',   'var(--er)')
       + plRow('GROSS PROFIT',                 Utils.cur(grossProfit,cur)+' ('+grossMargin+'%)', grossProfit>=0?'var(--ok)':'var(--er)', true, true)
-      + plRow('Manual Expenses',              '('+Utils.cur(manualExp,cur)+')',  'var(--er)')
-      + (allocTot>0 ? plRow('Allocated Expenses (daily)', '('+Utils.cur(allocTot,cur)+')', 'var(--wa)') : '')
-      + plRow('Total Expenses',               '('+Utils.cur(totalExp,cur)+')',   'var(--er)')
+      + plRow('Expenses',                     '('+Utils.cur(manualExp,cur)+')',  'var(--er)')
+      + (F.salary>0 ? plRow('Salaries paid', seeSalary ? '('+Utils.cur(F.salary,cur)+')' : mask, 'var(--er)') : '')
+      + (allocTot>0 ? plRow('Allocated fixed costs', '('+Utils.cur(allocTot,cur)+')', 'var(--wa)') : '')
+      + (F.salary>0 && !seeSalary ? '' : plRow('Total Expenses', '('+Utils.cur(F.totalExp,cur)+')', 'var(--er)'))
       + plRow('NET PROFIT',                   Utils.cur(netProfit,cur)+' ('+netMargin+'%)', netProfit>=0?'var(--ok)':'var(--er)', true, true)
       + '</div></div>';
 
@@ -187,7 +191,7 @@ var Finance = {
     var prodCOGS = {};
     sales.forEach(function(s){
       (s.items||[]).forEach(function(item){
-        if (!prodCOGS[item.name]) prodCOGS[item.name]={sold:0,cost:0,rev:0,costPrice:parseFloat(item.cost)||0};
+        if (!prodCOGS[item.name]) prodCOGS[item.name]={sold:0,cost:0,rev:0};
         prodCOGS[item.name].sold += parseInt(item.qty)||1;
         prodCOGS[item.name].cost += (parseFloat(item.cost)||0)*(parseInt(item.qty)||1);
         prodCOGS[item.name].rev  += (parseFloat(item.price)||0)*(parseInt(item.qty)||1);
@@ -199,7 +203,7 @@ var Finance = {
       + '<div class="sec-title">🏷️ COGS Breakdown by Product</div>'
       + '<div class="card">'
       + '<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:4px;padding:8px 14px;border-bottom:1px solid var(--bd);font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.08em">'
-      + '<span>Product</span><span style="text-align:right">Sold</span><span style="text-align:right">Cost/unit</span><span style="text-align:right">Total Cost</span></div>'
+      + '<span>Product</span><span style="text-align:right">Sold</span><span style="text-align:right">Avg cost</span><span style="text-align:right">Total Cost</span></div>'
       + cogsKeys.map(function(k){
           var p=prodCOGS[k];
           var margin = p.rev>0 ? ((p.rev-p.cost)/p.rev*100).toFixed(0) : '0';
@@ -207,7 +211,7 @@ var Finance = {
             + '<div><div style="font-size:13px;font-weight:600;color:var(--t1)">'+Utils.esc(k)+'</div>'
             + '<div style="font-size:10px;color:var(--ok)">'+margin+'% margin</div></div>'
             + '<div style="text-align:right;font-size:12px;color:var(--t2)">×'+p.sold+'</div>'
-            + '<div style="text-align:right;font-size:12px;color:var(--t2)">'+Utils.cur(p.costPrice,cur)+'</div>'
+            + '<div style="text-align:right;font-size:12px;color:var(--t2)">'+Utils.cur(p.sold ? p.cost/p.sold : 0,cur)+'</div>'
             + '<div style="text-align:right;font-size:13px;font-weight:700;color:var(--er)">'+Utils.cur(p.cost,cur)+'</div>'
             + '</div>';
         }).join('')
@@ -224,11 +228,14 @@ var Finance = {
     }
 
     var cashHtml = '<div class="sec">'
-      + '<div class="sec-title">💵 Cash Available Calculation</div>'
+      + '<div class="sec-title">💵 Cash Available Now</div>'
       + '<div class="card card-body">'
       + '<div style="font-size:11px;color:var(--t3);margin-bottom:10px">'+(cashTracked
           ? 'From Cash Accounts since '+Utils.date(DB.cashStart())+' (drawer, Mobile Money and bank together).'
           : 'Worked out from what was recorded since the first sale. It is not a count, and it has no opening balance.')+'</div>'
+      + (cashTracked && !DB.getCashEntries().some(function(e){ return e.type === 'opening'; })
+          ? '<div style="font-size:12px;color:var(--wa);background:var(--wab);border-radius:var(--r8);padding:9px 11px;margin-bottom:10px;line-height:1.5">⚠️ No opening balance was entered, so this leaves out the money you already had on '+Utils.date(DB.cashStart())+'. Count each account on the Cash Accounts page to correct it.'
+            + '<br><button class="btn-ghost btn-sm" style="margin-top:7px" onclick="Router.go(\'cash\')">Open Cash Accounts →</button></div>' : '')
       + '<div style="font-size:10px;font-weight:800;color:var(--ok);text-transform:uppercase;letter-spacing:.1em;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--bd)">CASH IN</div>'
       + cashRow('Paid at the time of sale', Utils.cur(cashFromSales,cur), 'var(--ok)')
       + (debtCollected>0 ? cashRow('Debt Collections', Utils.cur(debtCollected,cur), 'var(--ok)', 'Paid later on credit sales') : '')
@@ -248,25 +255,24 @@ var Finance = {
       + '</div></div>';
 
     // ── PAYMENT METHOD BREAKDOWN ─────────────────────────────────────────────
-    var payMax = Math.max.apply(null, Object.values(payMethods).concat([1]));
-    var payHtml = '<div class="sec">'
-      + '<div class="sec-title">💳 Collections by Payment Method</div>'
+    var payHtml = !F.methods.length ? '' : '<div class="sec">'
+      + '<div class="sec-title">💳 Money Received by Payment Method</div>'
       + '<div class="card card-body">'
-      + Object.keys(payMethods).filter(function(m){ return payMethods[m]>0; }).map(function(m){
-          var pct = payTotal>0 ? Math.round((payMethods[m]/payTotal)*100) : 0;
+      + F.methods.map(function(m){
+          var pct = F.collected>0 ? Math.round((m.amount/F.collected)*100) : 0;
           return '<div style="margin-bottom:12px">'
             + '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">'
-            + '<span style="color:var(--t2)">'+Utils.esc(m)+'</span>'
-            + '<span style="color:var(--ok);font-weight:700">'+Utils.cur(payMethods[m],cur)+' · '+pct+'%</span></div>'
+            + '<span style="color:var(--t2)">'+Utils.esc(m.name)+'</span>'
+            + '<span style="color:var(--ok);font-weight:700">'+Utils.cur(m.amount,cur)+' · '+pct+'%</span></div>'
             + '<div class="progress" style="height:7px"><div class="progress-fill" style="width:'+pct+'%;background:var(--ok)"></div></div>'
             + '</div>';
         }).join('')
+      + '<div style="font-size:11px;color:var(--t3)">Includes debt payments received in this period.</div>'
       + '</div></div>';
 
     // ── EXPENSE BREAKDOWN ────────────────────────────────────────────────────
     var expCats = {};
     expenses.forEach(function(e){ expCats[e.category]=(expCats[e.category]||0)+(parseFloat(e.amount)||0); });
-    var expMax = Math.max.apply(null, Object.values(expCats).concat([1]));
 
     var expHtml = Object.keys(expCats).length ? '<div class="sec">'
       + '<div class="sec-title">💸 Expense Breakdown</div>'
@@ -280,30 +286,26 @@ var Finance = {
             + '<div class="progress" style="height:7px"><div class="progress-fill" style="width:'+pct+'%;background:var(--er)"></div></div>'
             + '</div>';
         }).join('')
-      + (allocTot>0 ? '<div style="border-top:1px solid var(--bd);padding-top:10px;margin-top:4px">'
-          +'<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">'
-          +'<span style="color:var(--wa)">Allocated (recurring daily)</span>'
-          +'<span style="color:var(--wa);font-weight:700">'+Utils.cur(allocTot,cur)+'/day</span></div>'
-          +'</div>' : '')
       + '<div style="display:flex;justify-content:space-between;padding:8px 0;margin-top:6px;border-top:2px solid var(--bd2);font-weight:800;font-size:14px">'
-      + '<span style="color:var(--t1)">Grand Total Expenses</span>'
-      + '<span style="color:var(--er);font-family:var(--fm)">'+Utils.cur(totalExp,cur)+'</span></div>'
+      + '<span style="color:var(--t1)">Total</span>'
+      + '<span style="color:var(--er);font-family:var(--fm)">'+Utils.cur(manualExp,cur)+'</span></div>'
+      + (F.salary>0||allocTot>0 ? '<div style="font-size:11px;color:var(--t3)">Salaries and allocated fixed costs are not included here.</div>' : '')
       + '</div></div>' : '';
 
     // ── REVENUE TREND ────────────────────────────────────────────────────────
     var chartHtml = '<div class="sec"><div class="chart-wrap">'
       + '<div class="chart-title">Revenue Trend (6 Months)</div>'
-      + '<div class="chart-sub">'+cur+' monthly breakdown</div>'
-      + Charts.monthBars(sales,'gold')+'</div></div>';
+      + '<div class="chart-sub">'+cur+' sales per month</div>'
+      + Charts.monthBars(DB.getSales(),cur,'gold')+'</div></div>';
 
     // ── SALARY SUMMARY ───────────────────────────────────────────────────────
     var salHtml = '';
-    if (salaryAllTime > 0 && seeSalary) {
+    if (F.salary > 0 && seeSalary) {
       var emps = DB.getEmployees();
       salHtml = '<div class="sec">'
         + '<div class="sec-title">👔 Salary Summary</div>'
         + '<div class="card card-body">'
-        + '<div class="report-row"><span class="report-label">Total Salary Paid</span><span class="report-val err">'+Utils.cur(salaryAllTime,cur)+'</span></div>'
+        + '<div class="report-row"><span class="report-label">Salary Paid (this period)</span><span class="report-val err">'+Utils.cur(F.salary,cur)+'</span></div>'
         + '<div class="report-row"><span class="report-label">Employees</span><span class="report-val">'+emps.length+'</span></div>'
         + '<div class="report-row"><span class="report-label">Monthly Payroll Budget</span><span class="report-val gold">'+Utils.cur(emps.reduce(function(a,e){ return a+(parseFloat(e.salary)||0); },0),cur)+'</span></div>'
         + '</div></div>';
@@ -319,9 +321,12 @@ var Finance = {
 
     // ── ASSEMBLE ─────────────────────────────────────────────────────────────
     pg.innerHTML = '<div class="page-header">'
-      + '<div><div class="page-title">Finance</div><div class="page-sub">Cash'+(seeProfit?' &amp; Profit':'')+' Summary · All time</div></div>'
+      + '<div><div class="page-title">Finance</div><div class="page-sub">Cash'+(seeProfit?' &amp; Profit':'')+' Summary · '+Finance._periodText()+'</div></div>'
       + '<div class="page-actions">'+(seeProfit?'<button class="btn-ghost btn-sm" onclick="Finance.printSummary()">🖨 Print</button>':'')+'</div>'
       + '</div>'
+      + '<div class="chips" style="padding:0 14px 12px">'+Finance.PERIODS.map(function(p){
+          return '<div class="chip'+(Finance.period===p[0]?' active':'')+'" onclick="Finance.setPeriod(\''+p[0]+'\')">'+p[1]+'</div>';
+        }).join('')+'</div>'
       + heroCards
       + costWarnHtml
       + plHtml
@@ -354,21 +359,10 @@ var Finance = {
     var cur      = settings.currency || '$';
     var bizName  = settings.bizName  || 'SmartStock Pro';
     var now      = new Date();
-    var sales    = DB.getSales();
-    var expenses = DB.getExpenses();
-    var payroll  = DB.getPayroll();
-    var allocs   = DB.getAllocatedDaily();
-    var allocTot = allocs.reduce(function(a,x){ return a+(parseFloat(x.daily)||0); }, 0);
-
-    var totalSales = sales.reduce(function(a,s){ return a+(parseFloat(s.total)||0); }, 0);
-    var totalCOGS  = sales.reduce(function(a,s){ return a+(s.items||[]).reduce(function(b,i){ return b+(parseFloat(i.cost)||0)*(parseInt(i.qty)||1); },0); }, 0);
-    var grossProfit= totalSales - totalCOGS;
-    var manualExp  = expenses.reduce(function(a,e){ return a+(parseFloat(e.amount)||0); }, 0);
-    var totalExp   = manualExp + allocTot;
-    var netProfit  = grossProfit - totalExp;
-    var cash       = Finance._cash();
-    var noCostRev  = Finance._noCost(sales).rev;
-    var noCostPct  = totalSales > 0 ? noCostRev/totalSales*100 : 0;
+    var F        = Finance._figures();
+    var sales = F.sales, totalSales = F.totalSales, totalCOGS = F.totalCOGS, grossProfit = F.grossProfit;
+    var manualExp = F.manualExp, allocTot = F.fixed, netProfit = F.netProfit;
+    var cash = Finance._cash(), noCostRev = F.noCostRev, noCostPct = F.noCostPct;
 
     var css = 'body{font-family:Arial,sans-serif;font-size:13px;color:#111;padding:20px;max-width:700px;margin:0 auto}'
       + 'h1{font-size:22px;font-weight:900;margin:0 0 2px}h2{font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;border-bottom:2px solid #111;padding-bottom:4px;margin:18px 0 8px}'
@@ -391,12 +385,12 @@ var Finance = {
       + (settings.bizAddress?'<span style="font-size:11px;color:#555">'+Utils.esc(settings.bizAddress)+'</span><br>':'')
       + (settings.bizPhone?'<span style="font-size:11px;color:#555">Tel: '+Utils.esc(settings.bizPhone)+'</span><br>':'')
       + '</div>'
-      + '<div style="text-align:center;color:#555;font-size:12px">Cash &amp; Profit Summary</div>'
+      + '<div style="text-align:center;color:#555;font-size:12px">Cash &amp; Profit Summary · '+Finance._periodText()+'</div>'
       + '<div style="color:#666;font-size:11px">Generated: '+now.toLocaleString()+'</div>'
       + '<h2>Key Numbers</h2>'
       + '<div class="summary">'
       + '<div class="card card-gold"><label>Total Sales</label><div class="val gold">'+Utils.cur(totalSales,cur)+'</div><div class="sub">'+sales.length+' invoices</div></div>'
-      + '<div class="card card-blue"><label>Cash Available</label><div class="val blue">'+Utils.cur(cash.balance,cur)+'</div><div class="sub">'+(cash.tracked?'Cash Accounts balance':'Estimate from records')+'</div></div>'
+      + '<div class="card card-blue"><label>Cash Available</label><div class="val blue">'+Utils.cur(cash.balance,cur)+'</div><div class="sub">'+(cash.tracked?'Now, in Cash Accounts':'Now, estimate from records')+'</div></div>'
       + '<div class="card card-green"><label>Gross Profit</label><div class="val green">'+Utils.cur(grossProfit,cur)+'</div><div class="sub">After COGS</div></div>'
       + '<div class="card '+(netProfit>=0?'card-green':'card-er')+'"><label>Net Profit</label><div class="val '+(netProfit>=0?'green':'red')+'">'+Utils.cur(netProfit,cur)+'</div><div class="sub">After all expenses</div></div>'
       + '</div>'
@@ -406,11 +400,13 @@ var Finance = {
       + '<tr><td>Total Sales Revenue</td><td class="right bold green">'+Utils.cur(totalSales,cur)+'</td></tr>'
       + '<tr><td>Less: Cost of Goods Sold</td><td class="right red">('+Utils.cur(totalCOGS,cur)+')</td></tr>'
       + '<tr class="total-row"><td>Gross Profit</td><td class="right green">'+Utils.cur(grossProfit,cur)+'</td></tr>'
-      + '<tr><td>Less: Manual Expenses</td><td class="right red">('+Utils.cur(manualExp,cur)+')</td></tr>'
-      + (allocTot>0?'<tr><td>Less: Allocated Expenses</td><td class="right" style="color:#b45309">('+Utils.cur(allocTot,cur)+')</td></tr>':'')
+      + '<tr><td>Less: Expenses</td><td class="right red">('+Utils.cur(manualExp,cur)+')</td></tr>'
+      + (F.salary>0?'<tr><td>Less: Salaries Paid</td><td class="right red">'+(Finance._can('view_salaries')?'('+Utils.cur(F.salary,cur)+')':'— — —')+'</td></tr>':'')
+      + (allocTot>0?'<tr><td>Less: Allocated Fixed Costs</td><td class="right" style="color:#b45309">('+Utils.cur(allocTot,cur)+')</td></tr>':'')
       + '<tr class="total-row"><td class="bold">NET PROFIT</td><td class="right bold '+(netProfit>=0?'green':'red')+'">'+Utils.cur(netProfit,cur)+'</td></tr>'
       + '</tbody></table>'
-      + '<h2>Cash Available</h2>'
+      + '<h2>Cash Available Now</h2>'
+      + '<p style="font-size:11px;color:#666;margin:4px 0">'+(cash.tracked?'All money in and out since '+Utils.date(DB.cashStart()):'Estimate from everything recorded')+', whatever the period above.</p>'
       + '<table><thead><tr><th>Description</th><th class="right">Amount</th></tr></thead><tbody>'
       + '<tr><td>Paid at the time of sale</td><td class="right green">'+Utils.cur(cash.fromSales,cur)+'</td></tr>'
       + (cash.collected>0?'<tr><td>Debt collections</td><td class="right green">'+Utils.cur(cash.collected,cur)+'</td></tr>':'')
