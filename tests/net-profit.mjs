@@ -68,6 +68,11 @@ const pick = (h, label, nth = 1) => { const m = text(h).match(new RegExp(label +
 const page = id => el(id).innerHTML;
 const line = (t, label) => { const m = t.match(new RegExp('^' + label + ': ' + MONEY, 'm')); return m ? num(m[1]) : NaN; };
 
+// Money text: commas only between groups of three digits, also for losses
+const { Utils } = vm.runInContext('({Utils})', ctx);
+for (const [v, want] of [[-151, '$-151.00'], [-50, '$-50.00'], [-1234.5, '$-1,234.50'], [-123456, '$-123,456.00'], [-1234567, '$-1,234,567.00'],
+  [0, '$0.00'], [151, '$151.00'], [1234567.891, '$1,234,567.89']]) same('Money text of ' + v, Utils.cur(v, '$'), want);
+
 // Finance
 for (const p of ['month', 'last', 'year', 'all']) { Finance.period = p; Finance.render(); same('Finance page, ' + p, pick(page('pg-finance'), 'NET PROFIT'), WANT[p]); }
 // Dashboard
