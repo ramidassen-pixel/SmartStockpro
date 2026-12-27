@@ -210,7 +210,7 @@ var StaffMode = {
       body: '<div class="pv-lock">' + Icons.svg('shield-lock', 30) + '</div>'
         + '<p class="pv-text">The admin side is locked. Only the owner or an admin can open it.</p>'
         + (pin ? this._field('sm-exit', 'Admin PIN', true, 'StaffMode.unlock()')
-               : this._field('sm-exit', 'SmartStock account password', false, 'StaffMode.unlock()'))
+               : this._field('sm-exit', 'SmartStock account password', false, 'StaffMode.unlock()') + SocialAuth.pwHint())
         + '<div id="sm-err" class="form-err hidden" role="alert"></div>'
         + (pin ? '<button class="pv-link" onclick="StaffMode.openExit(\'password\')">Forgot the PIN? Use the account password</button>'
                : (this._read('pin') ? '<button class="pv-link" onclick="StaffMode.openExit(\'pin\')">Use the admin PIN instead</button>' : '')),

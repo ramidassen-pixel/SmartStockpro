@@ -113,7 +113,7 @@ var Privacy = {
       + '<div class="fg"><label class="fl" for="pv-pass">Your SmartStock account password</label>'
       + '<div class="pw-wrap"><input class="fi" id="pv-pass" name="password" type="password" autocomplete="current-password" placeholder="Click here and choose your saved password">'
       + '<span class="pw-eye" onclick="Auth.togglePw(\'pv-pass\')">' + Icons.svg('eye', 18) + '</span></div>'
-      + '<div class="pv-hint">Tip: click the box and pick the password your browser saved for SmartStock — the same one it fills in when you sign in.</div></div>'
+      + '<div class="pv-hint">Tip: click the box and pick the password your browser saved for SmartStock — the same one it fills in when you sign in.</div>' + SocialAuth.pwHint() + '</div>'
       + '</form>';
   },
 
