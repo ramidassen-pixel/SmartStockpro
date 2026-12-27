@@ -45,6 +45,7 @@ function start({ profile = PROFILE, session = {}, page, server = () => ({ status
   vm.createContext(ctx);
   vm.runInContext(read('assets/js/utils.js').match(/storage: \{[\s\S]*?\n  \},/)[0].replace(/^/, 'var Utils = { esc: String, get: () => null, ').replace(/,$/, '};'), ctx);
   vm.runInContext(read('assets/js/auth.js').replace(/^(const|let) /gm, 'var ').replace(/^var SUPABASE_\w+\s*=.*$/gm, ''), ctx);
+  vm.runInContext("var SocialAuth = { finish: () => false, close() {}, paint() {}, choose() {} };", ctx);
   vm.runInContext(read('assets/js/app.js'), ctx);
   ctx.App.showLogin = () => log.push('login');
   ctx.App.boot();

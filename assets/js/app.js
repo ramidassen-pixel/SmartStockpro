@@ -30,7 +30,9 @@ var App = {
   showLogin: function() {
     App._hide('loader');
     App._hide('app-shell');
+    SocialAuth.close();
     App._show('login-screen', 'flex');
+    SocialAuth.paint();
     try { UI.applyTheme(DB.getSettings().theme || 'dark'); } catch(e) {}
   },
 
@@ -83,7 +85,8 @@ var App = {
     }
     try { DB.load(); } catch(e) { console.error('DB:', e); }
     var attemptingRestore = false;
-    try { attemptingRestore = Auth.bootSync(); } catch(e) { console.error('session:', e); }
+    // Back from Google/Facebook first, then the sign-in saved on this device
+    try { attemptingRestore = SocialAuth.finish() || Auth.bootSync(); } catch(e) { console.error('session:', e); }
     // Auth.bootSync() either:
     //  - returns false (no/invalid stored session) → show login now, or
     //  - returns true and asynchronously calls App.showShell() itself once

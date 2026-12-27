@@ -479,7 +479,7 @@ var Settings = {
     setTimeout(function() {
       Modal.open({
         title: '🗑 Confirm Deletion', barColor: 'var(--er, #FF6B6B)',
-        body: '<div class="fg"><label class="fl">Enter your password</label><input class="fi" id="del-pw" type="password" autocomplete="current-password"></div>'
+        body: '<div class="fg"><label class="fl">Enter your password</label><input class="fi" id="del-pw" type="password" autocomplete="current-password">' + SocialAuth.pwHint() + '</div>'
             + '<div class="fg"><label class="fl">Type <strong>DELETE</strong> to confirm</label><input class="fi" id="del-word" autocomplete="off" autocapitalize="characters"></div>',
         footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
               + '<button class="btn-danger" style="flex:1" onclick="Settings.requestAccountDeletion()">Schedule Deletion</button>',
@@ -551,7 +551,7 @@ var Settings = {
     Modal.open({
       title: '🚫 Deactivate Account', barColor: 'var(--da, #FF6B6B)',
       body: warn
-          + '<div class="fg"><label class="fl">Enter your password to confirm</label><input class="fi" id="deact-pw" type="password" autocomplete="current-password"></div>'
+          + '<div class="fg"><label class="fl">Enter your password to confirm</label><input class="fi" id="deact-pw" type="password" autocomplete="current-password">' + SocialAuth.pwHint() + '</div>'
           + '<div class="fg"><label class="fl">Type <strong>DEACTIVATE</strong> to confirm</label><input class="fi" id="deact-word" autocomplete="off" autocapitalize="characters"></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
             + '<button class="btn-danger" style="flex:1" onclick="Settings.deactivateAccount()">Deactivate My Account</button>',
@@ -604,7 +604,7 @@ var Settings = {
   openPasswordModal: function() {
     Modal.open({
       title:'Change Password', barColor:'var(--wa)',
-      body:'<div class="fg"><label class="fl">Current Password</label><input class="fi" id="pw-old" type="password"></div>'
+      body:'<div class="fg"><label class="fl">Current Password</label><input class="fi" id="pw-old" type="password">' + SocialAuth.pwHint() + '</div>'
           +'<div class="fg"><label class="fl">New Password (min 8, with upper/lower/number)</label><input class="fi" id="pw-new" type="password"></div>'
           +'<div class="fg"><label class="fl">Confirm New Password</label><input class="fi" id="pw-conf" type="password"></div>',
       footer:'<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
