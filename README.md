@@ -194,9 +194,9 @@ SmartStockpro/
 2. Tap **Create Account**
 3. Enter your **Business Name**, your name, **email** and a password
 4. Confirm your email from the link we send (check Spam too)
+5. Sign in and start adding products and recording sales
 
 You can also use **Continue with Google** or **Continue with Facebook** when they are switched on (see [docs/social-sign-in-setup.md](docs/social-sign-in-setup.md)).
-5. Sign in and start adding products and recording sales
 
 ### Join a Business as Staff
 1. Tap **Create Account** and choose to join an existing business
