@@ -9,6 +9,7 @@ var DB = {
   _bizId: null,   // set by DB.init(bizId, token) after login
   _token: null,   // Supabase access token
   _syncStatus: 'synced',
+  _fresh: false,  // nothing saved on this device yet: the first download is still running
   _realtimeSub: null,
   _pendingUploads: [], // offline queue
 
@@ -30,7 +31,7 @@ var DB = {
     this._syncStatus = s;
     var el = document.getElementById('sync-status-indicator');
     if (!el) return;
-    var map = { synced:'✅ Synced', syncing:'🔄 Syncing…', offline:'📴 Offline', error:'⚠️ Sync Error' };
+    var map = { synced:'✅ Synced', syncing:'🔄 Updating…', offline:'📴 Offline', error:'⚠️ Sync Error' };
     var col = { synced:'#2ecc71', syncing:'#f39c12', offline:'#95a5a6', error:'#e74c3c' };
     el.textContent = map[s] || s;
     el.style.color = col[s] || '#fff';
@@ -48,6 +49,7 @@ var DB = {
     Utils.storage.del('ssp_v5'); // remove the old shared cache for good
     this._data = null;           // drop anything loaded before login
     this.load(); // always load local cache first so UI is instant
+    this._fresh = !this._hadSaved;
     this._loadQueue();
     this._injectSyncIndicator();
     this._startRealtime();
@@ -347,6 +349,7 @@ var DB = {
     .then(function() {
       self.save();
       self._saveQueue();
+      self._fresh = false;
       self._notifyRefresh(true);
       return self._flushPending(); // uploads any self-heal batches
     })
@@ -354,7 +357,10 @@ var DB = {
       if (hadError) self._setStatus(navigator.onLine === false ? 'offline' : 'error');
       else if (!(self._pendingUploads || []).length) self._setStatus('synced');
     })
-    .catch(function() { self._setStatus('error'); })
+    .catch(function() {
+      self._setStatus('error');
+      if (self._fresh) { self._fresh = false; self._notifyRefresh(true); }
+    })
     .then(function() { self._syncing = null; });
     return self._syncing;
   },
@@ -493,6 +499,7 @@ var DB = {
 
   load: function() {
     var raw = Utils.storage.get(this.KEY);
+    this._hadSaved = !!raw;
     this._data = raw || this._default();
     var d = this._data;
     ['users','products','sales','customers','suppliers','expenses','employees','payroll',

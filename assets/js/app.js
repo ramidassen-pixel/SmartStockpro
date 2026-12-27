@@ -34,6 +34,15 @@ var App = {
     try { UI.applyTheme(DB.getSettings().theme || 'dark'); } catch(e) {}
   },
 
+  // The page this person had open in this tab before a refresh
+  _lastPage: function() {
+    try {
+      var s = JSON.parse(sessionStorage.getItem('ssp_page') || 'null');
+      if (s && s.u === Auth.currentUser.id && PAGES.includes(s.p) && Perms.canPage(s.p)) return s.p;
+    } catch(e) {}
+    return null;
+  },
+
   showShell: function() {
     App._hide('loader');
     App._hide('login-screen');
@@ -55,7 +64,7 @@ var App = {
       try { TeamAlerts.fetch(); } catch(e4) {}   // bell + ringtone for what the team does
       if (typeof SuperAdmin !== 'undefined') { SuperAdmin._isAdmin = null; SuperAdmin.check(); }   // shows Platform Admin in More for the platform owner
       // Opened from the "Review in Team & Access" link in a join-request email
-      var startPage = 'dashboard';
+      var startPage = App._lastPage() || 'dashboard';
       if (location.hash === '#usermgmt') {
         startPage = 'usermgmt';
         try { history.replaceState(null, '', location.pathname + location.search); } catch(e3) {}
@@ -79,6 +88,17 @@ var App = {
     //  - returns false (no/invalid stored session) → show login now, or
     //  - returns true and asynchronously calls App.showShell() itself once
     //    the session is validated/refreshed and the profile is loaded.
-    if (!attemptingRestore) App.showLogin();
+    if (!attemptingRestore) {
+      App.showLogin();
+      // Signed out by the background check: say why
+      try {
+        var why = sessionStorage.getItem('ssp_login_msg');
+        sessionStorage.removeItem('ssp_login_msg');
+        if (why) Auth._err('login-err', why);
+      } catch(e) {}
+    } else if (!Auth._opened) {
+      var txt = document.getElementById('splash-txt');
+      if (txt) txt.textContent = 'Checking your account…';
+    }
   },
 };

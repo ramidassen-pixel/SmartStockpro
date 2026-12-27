@@ -75,6 +75,15 @@ var Auth = {
   // Return to the sign-in screen, optionally with a message. Unless keepSession
   // is set, the saved sign-in is forgotten so the next app start asks again.
   _backToLogin: function(msg, keepSession) {
+    // The app is already open: start again clean, and show the reason there
+    if (Auth._opened) {
+      if (keepSession) return;
+      Utils.storage.del('ssp_session');
+      Utils.storage.del('ssp_profile');
+      try { sessionStorage.setItem('ssp_login_msg', msg || ''); } catch(e) {}
+      location.reload();
+      return;
+    }
     if (!keepSession) {
       Utils.storage.del('ssp_session');
       Utils.storage.del('ssp_profile');
@@ -85,14 +94,57 @@ var Auth = {
     if (msg) setTimeout(function(){ Auth._err('login-err', msg); }, 100);
   },
 
+  // ── Open first, check after ───────────────────────────────────────────────
+  // A refresh opens the app at once from this device's saved data (bootSync).
+  // The account is then checked online; anything but "active" ends up signed out.
+  _opened: false,           // the app is on screen
+  _refreshRejected: false,  // the server refused to renew the sign-in
+
+  // The active profile last used here, only if it belongs to the signed-in person
+  _savedProfile: function() {
+    var row = Utils.storage.get('ssp_profile');
+    return (row && row.id && row.business_id && row.status === 'active' && Auth._session &&
+      row.id === Auth._tokenUserId(Auth._session.access_token)) ? row : null;
+  },
+
+  _verify: function() {
+    return DB._ensureToken().then(function() {
+      if (Auth._refreshRejected) Auth._backToLogin('🔒 Your session has expired. Please sign in again.');
+      else if (Date.now() >= Auth._session.expires_at) Auth._offlineEnter();
+      else Auth._loadProfileAndEnter();
+    });
+  },
+
+  // The check found a problem: without the saved profile, the next start waits
+  // for the server and shows the right screen (suspended, pending, deletion…)
+  _recheck: function() {
+    Utils.storage.del('ssp_profile');
+    location.reload();
+  },
+
+  // Checked and still active: take over any change made to this account
+  _applyProfile: function(row) {
+    var u = Auth.currentUser;
+    var pick = function(x) { return JSON.stringify([x.name, x.email, x.phone || '', x.role || 'sales_employee', x.permissions || {}]); };
+    Utils.storage.set('ssp_profile', row);
+    if (row.business_id !== u.currentBusinessId) { location.reload(); return; }
+    if (pick(row) === pick(u)) return;
+    u.name = row.name; u.email = u.username = row.email; u.phone = row.phone || '';
+    u.role = row.role || 'sales_employee'; u.permissions = row.permissions || {};
+    // Pages drawn with the old access must not stay in the document
+    PAGES.forEach(function(p) { var el = Utils.get('pg-' + p); if (el) el.innerHTML = ''; });
+    StaffMode.paint();
+    if (Perms.canPage(Router.current)) Router.refresh();
+    else Router.go('dashboard');
+  },
+
   // No connection (or the server is down): open the app from what this device
   // already has, if this user has opened it here before. Otherwise say so and
   // keep the saved sign-in so it works once the connection is back.
   _offlineEnter: function() {
-    var row = Utils.storage.get('ssp_profile');
-    if (row && row.id && row.business_id && row.status === 'active' && Auth._session &&
-        row.id === Auth._tokenUserId(Auth._session.access_token)) {
-      Auth._enterApp(row);
+    var row = Auth._opened ? null : Auth._savedProfile();
+    if (row) Auth._enterApp(row);
+    if (Auth._opened) {
       try { Toast.show('📴 Offline — showing data saved on this device. Changes will sync when you are back online.', 'warn'); } catch(e) {}
       return;
     }
@@ -130,6 +182,7 @@ var Auth = {
         return r.json().then(function(rows) {
           if (!Array.isArray(rows)) { Auth._offlineEnter(); return; }
           var row = rows[0] || null;
+          if (Auth._opened && (!row || row.status !== 'active')) { Auth._recheck(); return; }
           if (!row) {
             // SELF-HEALING: the profile is missing (e.g. a signup that was
             // interrupted). Create it automatically and continue — a verified
@@ -137,7 +190,7 @@ var Auth = {
             Auth._provisionProfile();
             return;
           }
-          Utils.storage.del('ssp_profile');   // only an active, entered profile is kept for offline use
+          if (!Auth._opened) Utils.storage.del('ssp_profile');   // only an active, entered profile is kept for offline use
           if (row.status === 'pending') {
             // Email the owner about this request (the server sends it only once)
             Auth._sendEmail({ type: 'join_request' }, null);
@@ -167,6 +220,7 @@ var Auth = {
             .then(function(bz) {
               var biz = (Array.isArray(bz) && bz[0]) || null;
               if (biz && biz.status === 'pending_deletion') {
+                if (Auth._opened) { Auth._recheck(); return; }
                 if ((row.role || '') === 'primary_admin') {
                   Auth._showDeletionRecovery(row, biz);
                 } else {
@@ -289,6 +343,8 @@ var Auth = {
 
   // ── Enter the app once all status gates have passed ──────────────────────
   _enterApp: function(row) {
+    if (Auth._opened) { Auth._applyProfile(row); return; }
+    Auth._opened = true;
     Auth._loggingIn = false;
     // Kept so the app can still open on this device without a connection
     if (row && row.status === 'active') Utils.storage.set('ssp_profile', row);
@@ -317,7 +373,8 @@ var Auth = {
         // Side menu was drawn before sign-in: redraw it with only the pages this person may open
         try { if (typeof Sidebar !== 'undefined') { Sidebar.render(); Icons.hydrate(document.getElementById('sidebar')); } } catch(e) {}
         try { if (typeof Activity !== 'undefined') Activity.startSession(user); } catch(e) {}
-        try { if (typeof Platform !== 'undefined') Platform.pingLogin(user, row.business_id); } catch(e) {}
+        // After the sign-in is renewed, if it had run out
+        try { if (typeof Platform !== 'undefined') DB._ensureToken().then(function() { Platform.pingLogin(user, row.business_id); }); } catch(e) {}
 
         // ── Stage 2B: Init cloud sync ──────────────────────────────────────
         try {
@@ -691,6 +748,7 @@ var Auth = {
     }
     Auth.currentUser = null;
     Auth._session = null;
+    try { sessionStorage.removeItem('ssp_page'); } catch(e) {}
     Utils.storage.del('ssp_session');
     Utils.storage.del('ssp_profile');
     location.reload();
@@ -876,8 +934,10 @@ var Auth = {
       headers: { 'Content-Type': 'application/json', 'apikey': SUPABASE_ANON },
       body: JSON.stringify({ refresh_token: sess.refresh_token }),
     })
-    .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, data: d }; }); })
+    .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, status: r.status, data: d }; }); })
     .then(function(result) {
+      // 429 = asked too often: not a refusal
+      Auth._refreshRejected = !result.ok && result.status < 500 && result.status !== 429;
       if (!result.ok || !result.data.access_token) return Auth._session;
       Auth._session = {
         access_token:  result.data.access_token,
@@ -895,6 +955,14 @@ var Auth = {
     var sess = Utils.storage.get('ssp_session');
     if (!sess || !sess.access_token) return false;
     Auth._session = sess;
+
+    // Used here before: open now, check the account in the background
+    var saved = Auth._savedProfile();
+    if (saved && (sess.refresh_token || Date.now() < sess.expires_at - 30000)) {
+      Auth._enterApp(saved);
+      Auth._verify();
+      return true;
+    }
 
     if (Date.now() < sess.expires_at - 30000) {
       Auth._loadProfileAndEnter();

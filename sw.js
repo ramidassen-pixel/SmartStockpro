@@ -1,4 +1,6 @@
-﻿const CACHE = 'ssp-v6.87';
+﻿// Change this on EVERY release: devices open the app from their saved copy and only
+// fetch new files when this file changes.
+const CACHE = 'ssp-v6.88';
 const ASSETS = [
   './',
   'index.html',
@@ -78,11 +80,19 @@ self.addEventListener('notificationclick', e => {
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(list =>
     list.length ? list[0].focus() : self.clients.openWindow('./')));
 });
-// Network-first: when online, always use the newest files (so every device runs the
-// same version); fall back to the cached copy only when offline.
+// The app's own files open from the saved copy: instant on any connection, and always one
+// complete version. Everything else is network-first, with the saved copy when offline.
+// On localhost the server always comes first, so a preview shows the latest edits.
+const APP = new Set(ASSETS.map(u => new URL(u, self.location).pathname));
+const LOCAL = ['localhost', '127.0.0.1'].includes(self.location.hostname);
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  if (new URL(e.request.url).origin !== self.location.origin) return; // never touch Supabase/API calls
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return; // never touch Supabase/API calls
+  if (!LOCAL && APP.has(url.pathname)) {
+    e.respondWith(caches.open(CACHE).then(c => c.match(e.request, { ignoreSearch: true })).then(hit => hit || fetch(e.request)));
+    return;
+  }
   e.respondWith(
     fetch(e.request, { cache: 'no-cache' }).then(res => {
       if (res && res.status === 200 && res.type === 'basic') {

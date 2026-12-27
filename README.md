@@ -257,6 +257,18 @@ Then open http://127.0.0.1:8766. The local copy talks to the live Supabase proje
 - Database changes go in `supabase/migrations/` (one dated `.sql` file each).
 - Edge Functions are deployed with JWT verification **on**. AI and email keys are Supabase secrets: `AI_API_KEY` (or `GEMINI_API_KEY` / `GROQ_API_KEY`), `ANTHROPIC_API_KEY`, optional `AI_PROVIDER`, `AI_MODEL`, `SCAN_MODEL`, `BUSINESS_TZ`.
 
+### Release a new version
+
+Change `CACHE` in `sw.js` on every release. Devices open the app from their saved copy, so without a new
+version name they keep running the old files.
+
+### Test the app start and the profit figures
+
+```bash
+node tests/startup.mjs
+node tests/net-profit.mjs
+```
+
 ### Test the AI assistant
 See `ai-eval/README.md`: make the day's answer key from the database, then run `ai-eval/run.mjs` to grade the agent on 45 questions.
 
