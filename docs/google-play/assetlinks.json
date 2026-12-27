@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.smartstockpro.app",
+      "sha256_cert_fingerprints": [
+        "C3:DE:AB:80:B6:02:CD:A8:71:2A:CA:DB:17:DB:88:EB:72:89:A9:FB:80:10:C1:FA:CE:18:20:92:30:65:76:A4"
+      ]
+    }
+  }
+]

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background">#070A12</color>
+    <color name="icon_background">#0F1524</color>
+    <style name="AppTheme" parent="android:Theme.Translucent.NoTitleBar" />
+</resources>

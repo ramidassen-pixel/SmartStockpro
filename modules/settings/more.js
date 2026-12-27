@@ -14,7 +14,7 @@ var MorePage = {
       {
         label: 'Business',
         items: [
-          { icon:'credit-card', label:'Plan & Billing',   desc:'Your plan · upgrade with Mobile Money', bg:'var(--gb)', action:"Router.go('billing')", badge:'' },
+          { icon:'credit-card', label:'Plan & Billing',   desc: PlayApp.active() ? 'Your plan and how long it lasts' : 'Your plan · upgrade with Mobile Money', bg:'var(--gb)', action:"Router.go('billing')", badge:'' },
           { icon:'wallet', label:'Expenses',             desc:'Add, edit & review what you spend', bg:'var(--erb)', action:"Router.go('expenses')", badge:'' },
           { icon:'file-text', label:'Quotations',         desc:'Create & manage client quotations', bg:'var(--inb)', action:"Router.go('quotations')", badge:'NEW' },
           { icon:'building-store', label:'Stock Locations', desc:'Store, warehouses & transfers', bg:'var(--inb)', action:"Router.go('locations')", badge:'NEW' },

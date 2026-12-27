@@ -95,6 +95,10 @@ var Billing = {
       trial:       ['🎁', 'Free trial', me.days_left + ' day' + (me.days_left === 1 ? '' : 's') + ' left (ends ' + d(me.trial_ends) + ')', 'var(--in)'],
       trial_ended: ['⏳', 'Free trial ended', 'Ended ' + d(me.trial_ends) + '. Choose a plan below to keep going.', 'var(--wa)'],
     };
+    if (PlayApp.active()) {   // no "pay below" in the Google Play version
+      map.expired[2] = 'Your plan ended on ' + d(me.paid_until) + '.';
+      map.trial_ended[2] = 'Ended ' + d(me.trial_ends) + '.';
+    }
     var s = map[me.state] || ['ℹ️', 'Plan', '', 'var(--t2)'];
     return '<div class="card card-body" style="display:flex;gap:14px;align-items:center;border-left:4px solid ' + s[3] + '">'
       + '<div style="font-size:34px">' + s[0] + '</div><div><div style="font-size:17px;font-weight:800;color:var(--t1)">' + s[1] + '</div>'
@@ -103,15 +107,20 @@ var Billing = {
 
   _paint: function() {
     var pg = Utils.get('pg-billing'); if (!pg) return;
-    var me = this._me || {};
+    var me = this._me || {}, play = PlayApp.active();
     var html = '<div class="page-header"><div><div class="page-title">Plan &amp; Billing</div>'
-      + '<div class="page-sub">Pay by Mobile Money · confirmed within 24 hours</div></div>'
+      + '<div class="page-sub">' + (play ? 'Your SmartStock Pro plan' : 'Pay by Mobile Money · confirmed within 24 hours') + '</div></div>'
       + '<div class="page-actions"><button class="btn-ghost btn-sm" onclick="Billing.render()">↻ Refresh</button></div></div>'
       + '<div class="sec">' + this._status() + '</div>';
 
     if (me.is_platform_admin) html += this._reviewHtml();
-    if (me.state !== 'owner') html += this._payHtml();
-    if (this._mine.length) html += this._mineHtml();
+    if (play) {
+      // Google Play rule: say where to upgrade, with no price, payment details or link
+      if (me.state !== 'owner') html += '<div class="sec"><div class="card card-body" style="font-size:14px;color:var(--t2);line-height:1.6">Go to our website to upgrade or renew your plan.</div></div>';
+    } else {
+      if (me.state !== 'owner') html += this._payHtml();
+      if (this._mine.length) html += this._mineHtml();
+    }
     pg.innerHTML = html;
   },
 

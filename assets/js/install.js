@@ -11,7 +11,8 @@ var Install = {
   SNOOZE_DAYS: 7,
 
   isInstalled: function() {
-    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    return PlayApp.active()
+        || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
         || (window.matchMedia && window.matchMedia('(display-mode: window-controls-overlay)').matches)
         || window.navigator.standalone === true;
   },
