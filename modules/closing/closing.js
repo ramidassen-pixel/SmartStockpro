@@ -17,6 +17,8 @@ var ClosingReport = {
   _usdBills: [100, 50, 20, 10, 5, 2, 1],
   _lrdBills: [1000, 500, 100, 50, 20, 10, 5],
   _tolerance: 0.01,   // a difference smaller than this is BALANCED
+  // Opening float of every day, for now. null = carried over from the last closing (see _floatSource)
+  _fixedFloat: { usd: 0, lrd: 0 },
   date: null,         // day shown (YYYY-MM-DD); null = today
 
   /* ══════════════════════════════════════════════════════════════
@@ -42,7 +44,7 @@ var ClosingReport = {
   _dropDraft: function(date) { Utils.storage.del(ClosingReport._draftKey(date)); },
 
   /* ══════════════════════════════════════════════════════════════
-     OPENING FLOAT: the last closing's count, plus the cash moved on days not closed since
+     OPENING FLOAT: a fixed amount (_fixedFloat), or the last closing's count plus the cash moved on days not closed since
   ══════════════════════════════════════════════════════════════ */
   // Cash that moved in or out of the drawer between two dates (both included). Opening balances, count
   // adjustments and the entries a closing writes itself are not movements of a day.
@@ -55,6 +57,7 @@ var ClosingReport = {
   _nextDay: function(d) { var t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); },
   _floatSource: function(date) {
     var R = ClosingReport, prev = DB.closingBefore(date);
+    if (R._fixedFloat) return { usd: R._fixedFloat.usd, lrd: R._fixedFloat.lrd, from: 'fixed', text: 'Fixed amount' };
     if (prev) {
       var c = prev.figures || {};
       var moves = R._drawerMoves(R._nextDay(prev.date), R._prevDay(date));
@@ -98,7 +101,7 @@ var ClosingReport = {
     var R = ClosingReport, fs = R._floatSource(date), auto = inp.floatAuto;
     var typed = !(inp.floatUsd === '' || inp.floatUsd == null) || !(inp.floatLrd === '' || inp.floatLrd == null);
     var changed = auto ? (R._r2(inp.floatUsd) !== auto.usd || R._r2(inp.floatLrd) !== auto.lrd) : typed;
-    if (changed) {
+    if (changed && !R._fixedFloat) {
       var fromClosing = !!inp.floatFrom && inp.floatFrom !== 'cash';
       var managers = R._canApprove() || (fromClosing && !!auto);
       if (managers || !fs || fs.from === 'cash') return inp;
@@ -245,7 +248,7 @@ var ClosingReport = {
       closings.forEach(function(c){ if (c.status === 'open' && c.date > from && c.date < date) open[c.date] = true; });
       var days = Object.keys(open).sort();
       if (days.length) out.push({ level: 'warn', text: 'Not closed yet: ' + days.slice(0, 7).map(Utils.date).join(', ')
-        + (days.length > 7 ? ' …' : '') + '. Close earlier days first so the opening float is right.' });
+        + (days.length > 7 ? ' …' : '') + '. Close earlier days first' + (ClosingReport._fixedFloat ? '.' : ' so the opening float is right.') });
     }
     return out;
   },
@@ -267,7 +270,7 @@ var ClosingReport = {
     var f = (!editable && rec.figures) ? rec.figures : live;
     R._f = f;
     var dis = editable ? '' : ' disabled';
-    var floatLocked = editable && !!inp.floatFrom && inp.floatFrom !== 'cash' && !R._canApprove();
+    var floatLocked = editable && (!!R._fixedFloat || (!!inp.floatFrom && inp.floatFrom !== 'cash' && !R._canApprove()));
 
     var html = '<div class="page-header">'
       + '<div><div class="page-title">Daily Closing</div><div class="page-sub">' + R._fullDate(date) + '</div></div>'
@@ -315,8 +318,8 @@ var ClosingReport = {
       + '<div class="fg"><label class="fl">Cash handed to manager / bank (US$)</label><input class="fi" type="number" step="0.01" min="0" id="cl-handed" value="' + Utils.esc(inp.handed) + '" placeholder="0.00" oninput="ClosingReport.onInput()"' + dis + '></div>'
       + '</div>'
       + '<div class="form-row">'
-      + '<div class="fg"><label class="fl">Opening float US$</label><input class="fi" type="number" step="0.01" min="0" id="cl-float-usd" value="' + Utils.esc(inp.floatUsd) + '" placeholder="0.00" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
-      + '<div class="fg"><label class="fl">Opening float L$</label><input class="fi" type="number" step="1" min="0" id="cl-float-lrd" value="' + Utils.esc(inp.floatLrd) + '" placeholder="0" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
+      + '<div class="fg"><label class="fl">Opening float US$</label><input class="fi" type="number" step="0.01" min="0" id="cl-float-usd" value="' + Utils.esc(inp.floatUsd === 0 ? '0' : inp.floatUsd) + '" placeholder="0.00" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
+      + '<div class="fg"><label class="fl">Opening float L$</label><input class="fi" type="number" step="1" min="0" id="cl-float-lrd" value="' + Utils.esc(inp.floatLrd === 0 ? '0' : inp.floatLrd) + '" placeholder="0" oninput="ClosingReport.onInput()"' + (floatLocked ? ' disabled' : dis) + '></div>'
       + '</div>'
       + '<div style="font-size:11px;color:var(--t3)">' + R._floatNote(date, inp, floatLocked) + '</div>'
       + '</div>'
@@ -423,6 +426,7 @@ var ClosingReport = {
   _floatNote: function(date, inp, locked) {
     var fs = ClosingReport._floatSource(date);
     if (!ClosingReport._editable(DB.getClosing(date))) return 'Money in the box when the day started.';
+    if (ClosingReport._fixedFloat) return 'The opening float is ' + ClosingReport._usd(fs.usd) + (fs.lrd ? ' + ' + ClosingReport._lrd(fs.lrd) : '') + ' every day. Cash left in the box from an earlier day will show as OVER.';
     if (!fs) return 'Money in the box when the day started. Type it the first time; after that it comes from the previous closing.';
     var t = 'From: ' + Utils.esc(fs.text) + ' (' + ClosingReport._usd(fs.usd) + (fs.lrd ? ' + ' + ClosingReport._lrd(fs.lrd) : '') + ').';
     if (locked) t += ' Only a manager can change it.';
@@ -527,7 +531,7 @@ var ClosingReport = {
       if (Math.abs(live.expensesTotal - sf.expensesTotal) > 0.005) moved.push('expenses ' + R._usd(sf.expensesTotal) + ' → ' + R._usd(live.expensesTotal));
       // The day before was corrected after this day was closed: this day started from another amount
       var fs = R._floatSource(rec.date), au = rec.float && rec.float.auto;
-      if (fs && au && (R._r2(fs.usd) !== au.usd || R._r2(fs.lrd) !== au.lrd))
+      if (!R._fixedFloat && fs && au && (R._r2(fs.usd) !== au.usd || R._r2(fs.lrd) !== au.lrd))
         moved.push('opening float ' + R._usd(au.usd) + (au.lrd ? ' + ' + R._lrd(au.lrd) : '') + ' → ' + R._usd(fs.usd) + (fs.lrd ? ' + ' + R._lrd(fs.lrd) : ''));
       if (moved.length) h += '<div style="margin-top:8px;padding:10px 12px;background:var(--erb);border:1px solid var(--erbd);border-radius:var(--r8);font-size:12.5px;color:var(--er);line-height:1.5">'
         + '⚠️ Records for this day changed after it was closed: ' + moved.join('; ') + '. The report shows the figures saved at closing.'
