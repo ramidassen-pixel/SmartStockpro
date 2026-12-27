@@ -1,6 +1,6 @@
 ﻿// Change this on EVERY release: devices open the app from their saved copy and only
 // fetch new files when this file changes.
-const CACHE = 'ssp-v6.91';
+const CACHE = 'ssp-v6.92';
 const ASSETS = [
   './',
   'index.html',
@@ -16,6 +16,7 @@ const ASSETS = [
   'assets/css/pages.css',
   'assets/css/responsive.css',
   'assets/css/desktop.css',
+  'assets/js/playapp.js',
   'assets/js/icons.js',
   'assets/js/sidebar.js',
   'assets/js/privacy.js',

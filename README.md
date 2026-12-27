@@ -101,6 +101,7 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 ### 💳 Plans & Billing
 - Free trial, then **Shop** ($9/month, 1 shop, up to 3 staff) or **Business** ($19/month, up to 10 staff, suppliers, purchase orders, salary)
 - Pay by Mobile Money, then submit the transaction ID in the app; the platform owner approves it
+- The Google Play version shows the plan but no prices or payment form, because Google does not allow Mobile Money there. See `docs/google-play/README.md`
 
 ### ⚙️ More Modules
 - Expense tracking & allocations
@@ -272,6 +273,7 @@ version name they keep running the old files.
 node tests/startup.mjs
 node tests/net-profit.mjs
 node tests/purge-files.mjs
+node tests/play-app.mjs
 ```
 
 ### Test the AI assistant

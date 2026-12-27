@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SmartStock Pro</string>
+    <!-- app=play turns off plan payments: see assets/js/playapp.js -->
+    <string name="start_url" translatable="false">https://ramidassen-pixel.github.io/SmartStockpro/?app=play</string>
+    <string name="file_authority" translatable="false">com.smartstockpro.app.fileprovider</string>
+    <string name="asset_statements" translatable="false">[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://ramidassen-pixel.github.io\"}}]</string>
+</resources>
