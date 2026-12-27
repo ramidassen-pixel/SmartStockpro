@@ -403,12 +403,6 @@ var Dashboard = {
     Dashboard._trendMoney = canSeeMoney && !locked;
     var trendHtml = Dashboard._trend();
 
-    // Smooth loading: first sync on a new device → placeholders instead of $0.00
-    if (!sales.length && DB._syncing) {
-      pg.innerHTML = Dashboard._skeleton();
-      return;
-    }
-
     // ── ASSEMBLE ──────────────────────────────────────────────────────────
     // Phone: one column. Desktop (≥1024px, desktop.css): main column + side column.
     pg.innerHTML = '<div style="padding-top:6px">'
@@ -459,10 +453,12 @@ var Dashboard = {
     return true;
   })(),
 
-  // Shimmer placeholders shown while the first cloud sync is running
+  // Shimmer placeholders shown on every data page while the first cloud sync is running (Router._render)
   _skeleton: function() {
     function block(h, extra) { return '<div class="skel" style="height:' + h + 'px;' + (extra || '') + '"></div>'; }
-    return '<div style="padding:6px 14px 20px" aria-busy="true" aria-label="Loading your business data">'
+    return '<div class="load-wait" style="padding:6px 14px 20px" aria-busy="true" aria-label="Loading your business data">'
+      + '<div class="load-slow load-slow-page"><b>Slow connection</b><span>Still loading your business data…</span>'
+      + '<button type="button" onclick="location.reload()">Try again</button></div>'
       + '<div class="dash-greet-row">' + block(96, 'margin-bottom:14px') + block(96, 'margin-bottom:14px') + '</div>'
       + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">'
       + block(104) + block(104) + block(104) + block(104) + '</div>'

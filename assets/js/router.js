@@ -16,6 +16,8 @@ var Router = {
       page = StaffMode.home();
     }
     this.current = page;
+    // A refresh comes back here (App._lastPage)
+    try { sessionStorage.setItem('ssp_page', JSON.stringify({ u: Auth.currentUser.id, p: page })); } catch(e) {}
     // Hide all pages
     PAGES.forEach(function(p){
       var el = Utils.get('pg-' + p);
@@ -46,7 +48,16 @@ var Router = {
     this._render(this.current);
   },
 
+  // Pages that don't show the business data being downloaded
+  _noWait: ['settings','more','support','usermgmt','superadmin','ai','billing'],
+
   _render: function(page){
+    // First time on this device: placeholders until the data arrives, not $0.00
+    if (DB._fresh && this._noWait.indexOf(page) < 0) {
+      var wait = Utils.get('pg-' + page);
+      if (wait && !wait.querySelector('.load-wait')) wait.innerHTML = Dashboard._skeleton();
+      return;
+    }
     var renders = {
       dashboard: () => Dashboard.render(),
       products:  () => Products.render(),
