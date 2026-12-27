@@ -85,7 +85,7 @@ if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controlle
 
 <!-- ── LOGIN SCREEN ──────────────────────────────── -->
 <div id="login-screen" class="hidden" style="display:none;position:fixed;inset:0;width:100%;height:100%;z-index:100">
-  <div style="width:100%;height:100%;min-height:100vh;background:linear-gradient(160deg,#070A12 0%,#0d1a2e 50%,#070A12 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;overflow-y:auto;box-sizing:border-box">
+  <div style="width:100%;height:100%;min-height:100vh;background:linear-gradient(160deg,#070A12 0%,#0d1a2e 50%,#070A12 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;justify-content:safe center;padding:16px;overflow-y:auto;box-sizing:border-box">
 
     <!-- Logo block -->
     <div style="text-align:center;margin-bottom:28px;width:100%">
@@ -107,6 +107,7 @@ if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controlle
         <button id="ltab-join" onclick="Auth.showTab('join')" style="padding:10px 4px;border:none;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;background:transparent;color:rgba(255,255,255,.5);transition:all .2s">Join Team</button>
       </div>
 
+      <div class="sa-host">
       <!-- SIGN IN -->
       <div id="login-form" style="width:100%">
         <div id="login-err" class="form-err hidden"></div>
@@ -158,6 +159,10 @@ if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controlle
         <div style="text-align:center;margin-top:12px;font-size:12px;color:rgba(255,255,255,.4)">
           New business owner? <span onclick="Auth.showTab('up')" style="color:#D4A843;font-weight:700;cursor:pointer">Create your account →</span>
         </div>
+      </div>
+
+      <!-- Google / Facebook: filled in by socialauth.js with the providers that are switched on -->
+      <div id="social-auth" class="hidden"></div>
       </div>
 
     </div>
@@ -270,6 +275,7 @@ if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controlle
 <script src="assets/js/qr.js"></script>
 <script src="assets/js/database.js"></script>
 <script src="assets/js/auth.js"></script>
+<script src="assets/js/socialauth.js"></script>
 <script src="assets/js/quickcreate.js"></script>
 <script src="assets/js/router.js"></script>
 <script src="assets/js/notifications.js"></script>

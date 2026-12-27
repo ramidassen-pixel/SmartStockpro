@@ -19,7 +19,6 @@ var Auth = {
     if (!input.includes('@')) { Auth._err('login-err', '⚠️ Use the email address you registered with'); return; }
 
     Auth._loggingIn = true;
-    Auth._provisionTried = false;  // each sign-in gets its own setup attempt
     var btn = Utils.get('login-submit-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Signing in…'; }
 
@@ -34,7 +33,8 @@ var Auth = {
         Auth._loginDone();
         var msg = (result.data && result.data.error_description) || (result.data && result.data.msg) || 'Login failed';
         if (msg.toLowerCase().includes('invalid')) {
-          Auth._err('login-err', '❌ Incorrect email or password.');
+          Auth._err('login-err', '❌ Incorrect email or password.'
+            + (SocialAuth._on.length ? ' If you signed up with ' + SocialAuth._on.map(function(p) { return SocialAuth.NAMES[p]; }).join(' or ') + ', use that button instead.' : ''));
         } else if (msg.toLowerCase().includes('confirm')) {
           Auth._err('login-err', '📧 Please confirm your email first. Check your inbox and Spam folder.');
           var le = Utils.get('login-err');
@@ -184,10 +184,7 @@ var Auth = {
           var row = rows[0] || null;
           if (Auth._opened && (!row || row.status !== 'active')) { Auth._recheck(); return; }
           if (!row) {
-            // SELF-HEALING: the profile is missing (e.g. a signup that was
-            // interrupted). Create it automatically and continue — a verified
-            // user must never be locked out by missing records.
-            Auth._provisionProfile();
+            Auth._askProfile();
             return;
           }
           if (!Auth._opened) Utils.storage.del('ssp_profile');   // only an active, entered profile is kept for offline use
@@ -247,95 +244,17 @@ var Auth = {
     } catch(e) { return null; }
   },
 
-  // ── Self-healing profile provisioning ─────────────────────────────────────
-  // Rebuilds the business profile + default records for a verified account
-  // whose signup was interrupted. Safe to run repeatedly: every write uses
-  // ignore-duplicates, so nothing is ever created twice.
-  _provisionTried: false,
-
-  _provisionProfile: function() {
-    if (Auth._provisionTried) {
-      Auth._backToLogin('❌ We could not finish setting up your account. Please check your connection and try again.');
-      return;
-    }
-    Auth._provisionTried = true;
-
+  // ── Signed in, but no profile yet ─────────────────────────────────────────
+  // First time with Google/Facebook, or an email sign-up that was interrupted:
+  // ask whether to create a business or join one. Never guess: a guess here
+  // would make a staff member the owner of an empty business.
+  _askProfile: function() {
     // The stored session holds only tokens, so ask Supabase who this user is.
     fetch(SUPABASE_AUTH_URL + '/user', {
       headers: { 'apikey': SUPABASE_ANON, 'Authorization': 'Bearer ' + Auth._session.access_token },
     })
     .then(function(r){ if (!r.ok) throw new Error('user ' + r.status); return r.json(); })
-    .then(function(su){ Auth._provisionFor(su); })
-    .catch(function() {
-      Auth._backToLogin('❌ Unable to connect. Please check your internet connection.');
-    });
-  },
-
-  _provisionFor: function(su) {
-    su = su || {};
-    var meta = su.user_metadata || {};
-    var email = su.email || '';
-    var name  = meta.name || (email ? email.split('@')[0] : 'Owner');
-    var role  = (meta.role || 'primary_admin') === 'primary_admin' ? 'primary_admin' : 'sales_employee';
-    var bizId = meta.business_id || Utils.uid('BIZ');
-    var bizName = meta.business_name || (name + "'s Business");
-    var phone = meta.phone || '';
-
-    var hdr = {
-      'Content-Type': 'application/json',
-      'apikey': SUPABASE_ANON,
-      'Authorization': 'Bearer ' + Auth._session.access_token,
-      'Prefer': 'return=minimal,resolution=ignore-duplicates',
-    };
-    function put(table, conflictKey, body) {
-      return fetch(SUPABASE_URL + '/rest/v1/' + table + '?on_conflict=' + conflictKey, {
-        method: 'POST', headers: hdr, body: JSON.stringify(body),
-      });
-    }
-
-    var isOwner = (role === 'primary_admin');
-    var userStatus = isOwner ? 'active' : 'pending'; // team joins still need approval
-
-    // 1) Business (owners only — joiners attach to an existing business)
-    var start = isOwner
-      ? put('platform_businesses', 'id', {
-          id: bizId, name: bizName, owner_name: name, owner_email: email,
-          owner_phone: phone, status: 'active',
-        })
-      : Promise.resolve();
-
-    start
-    // 2) Owner / user profile
-    .then(function() {
-      return put('platform_users', 'id', {
-        id: su.id, business_id: bizId, name: name, email: email,
-        phone: phone, role: role, status: userStatus,
-      });
-    })
-    // 3) Default records (owners only)
-    .then(function() {
-      if (!isOwner) return;
-      return Promise.all([
-        put('biz_settings', 'business_id', {
-          business_id: bizId,
-          data: {
-            bizName: bizName, currency: '$', bizPhone: phone, bizEmail: email,
-            expenseCategories: ['General','Rent','Utilities','Transport','Salaries','Supplies'],
-          },
-        }),
-        put('biz_invoice_counters', 'business_id', {
-          business_id: bizId, next_number: 1, prefix: 'INV-', pad_length: 6,
-        }),
-        put('biz_categories', 'business_id', {
-          business_id: bizId,
-          categories: ['General','Materials','Tools','Services'],
-        }),
-      ]);
-    })
-    // 4) Continue the normal login — the profile now exists
-    .then(function() {
-      Auth._loadProfileAndEnter();
-    })
+    .then(function(su){ SocialAuth.choose(su); })
     .catch(function() {
       Auth._backToLogin('❌ Unable to connect. Please check your internet connection.');
     });
@@ -807,6 +726,7 @@ var Auth = {
      UI TABS  (unchanged from before)
   ═══════════════════════════════════════════════════════ */
   showTab: function(tab) {
+    SocialAuth.onTab(tab);
     var forms = ['login-form','signup-form','join-form'];
     var tabs  = ['ltab-in','ltab-up','ltab-join'];
     forms.forEach(function(f) {

@@ -292,3 +292,29 @@ textarea.fi { resize:vertical; min-height:80px; line-height:1.65; }
 .ib-steps li { margin-bottom:10px; }
 .ib-key { display:inline-block; padding:0 6px; border:1px solid var(--bd2); border-radius:6px; font-weight:700; }
 @media (prefers-reduced-motion: reduce) { #install-banner { transition:none; } }
+
+/* ── Sign in with Google / Facebook ──────────────── */
+.sa-host { display:flex; flex-direction:column; }
+#social-auth { display:flex; flex-direction:column-reverse; margin-top:16px; }
+#social-auth.sa-top { order:-1; flex-direction:column; margin:0 0 16px; }
+.sa-btns { display:flex; flex-direction:column; gap:10px; }
+.sa-btn { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:46px; padding:10px 16px; border-radius:var(--r10); border:1px solid transparent; font-family:var(--ff); font-size:14px; font-weight:700; cursor:pointer; }
+.sa-btn:active { transform:scale(.98); }
+.sa-google { background:#fff; color:#1f1f1f; border-color:#dadce0; }
+.sa-facebook { background:#1877F2; color:#fff; }
+.sa-or { display:flex; align-items:center; gap:10px; margin:0 0 14px; color:rgba(255,255,255,.55); font-size:12px; font-weight:600; }
+.sa-top .sa-or { margin:16px 0 0; }
+.sa-or::before, .sa-or::after { content:''; flex:1; height:1px; background:rgba(255,255,255,.14); }
+/* First sign-in: create or join. Always dark, like the sign-in screen it covers */
+#sa-finish { position:absolute; inset:0; z-index:2; display:flex; overflow-y:auto; padding:20px 16px; background:linear-gradient(160deg,#070A12 0%,#0d1a2e 50%,#070A12 100%); box-sizing:border-box; }
+.sa-card { width:100%; max-width:420px; margin:auto; padding:24px 20px; border-radius:20px; background:#0d1a2e; border:1px solid rgba(212,168,67,.18); color:#f0f3ff; box-sizing:border-box; }
+.sa-title { font-size:20px; font-weight:800; text-align:center; }
+.sa-sub { margin:8px 0 18px; font-size:13px; line-height:1.6; text-align:center; color:rgba(255,255,255,.7); overflow-wrap:anywhere; }
+.sa-pick { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:18px; }
+.sa-pick button { display:flex; flex-direction:column; gap:4px; min-height:72px; padding:13px 12px; text-align:left; border-radius:12px; border:1.5px solid rgba(255,255,255,.16); background:rgba(255,255,255,.05); color:#f0f3ff; font-family:var(--ff); cursor:pointer; }
+.sa-pick b { font-size:14px; }
+.sa-pick span { font-size:12px; color:rgba(255,255,255,.65); }
+.sa-pick button[aria-pressed="true"] { border-color:#D4A843; background:rgba(212,168,67,.12); }
+.sa-note { margin:0 0 14px; font-size:13px; line-height:1.55; color:rgba(255,255,255,.75); }
+.sa-leave { display:block; width:100%; min-height:44px; margin-top:12px; background:none; border:0; color:rgba(255,255,255,.65); font-family:var(--ff); font-size:13px; font-weight:600; cursor:pointer; }
+.sa-btn:focus-visible, .sa-pick button:focus-visible, .sa-leave:focus-visible { outline:2px solid #D4A843; outline-offset:2px; }
