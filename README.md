@@ -172,6 +172,7 @@ SmartStockpro/
 │   │   ├── ai-agent/, ai-proxy/  ← Older AI endpoints
 │   │   ├── scan-receipt/         ← Reads receipt photos with AI
 │   │   ├── send-email/           ← App emails through the Brevo API
+│   │   ├── purge-files/          ← Removes the stored files of deleted businesses
 │   │   └── admin-data/           ← Platform-owner admin & support data
 │   └── migrations/               ← Database changes (security & permissions, sales/stock, AI views, plans, backups, day lock, activity log)
 │
@@ -257,7 +258,8 @@ Then open http://127.0.0.1:8766. The local copy talks to the live Supabase proje
 
 ### Supabase
 - Database changes go in `supabase/migrations/` (one dated `.sql` file each).
-- Edge Functions are deployed with JWT verification **on**. AI and email keys are Supabase secrets: `AI_API_KEY` (or `GEMINI_API_KEY` / `GROQ_API_KEY`), `ANTHROPIC_API_KEY`, optional `AI_PROVIDER`, `AI_MODEL`, `SCAN_MODEL`, `BUSINESS_TZ`.
+- Accounts deleted more than 30 days ago are removed at 03:00 UTC by `purge_expired_deletions()`. It empties every `public` table that has a `business_id`. Test it with `supabase/tests/purge_deleted_accounts.sql` (it undoes itself).
+- Edge Functions are deployed with JWT verification **on**. `purge-files` needs it **off**: the database calls it with its own secret. AI and email keys are Supabase secrets: `AI_API_KEY` (or `GEMINI_API_KEY` / `GROQ_API_KEY`), `ANTHROPIC_API_KEY`, optional `AI_PROVIDER`, `AI_MODEL`, `SCAN_MODEL`, `BUSINESS_TZ`.
 
 ### Release a new version
 
@@ -269,6 +271,7 @@ version name they keep running the old files.
 ```bash
 node tests/startup.mjs
 node tests/net-profit.mjs
+node tests/purge-files.mjs
 ```
 
 ### Test the AI assistant
