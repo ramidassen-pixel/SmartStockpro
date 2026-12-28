@@ -26,7 +26,8 @@ var PERMISSIONS = {
   view_cost_profit:    'See Cost Prices & Profit',
   view_salaries:       'See Salaries',
   manage_expenses:     'Manage Expenses',
-  approve_transactions:'Approve Transactions',
+  approve_transactions:'Approve Transactions & Reopen Closed Days',
+  daily_closing:       'Daily Closing',
   // Supply & Quotations
   create_quotations:   'Create Quotations',
   manage_purchases:    'Manage Purchase Orders',
@@ -48,12 +49,12 @@ var PERM_GROUPS = [
   { label: 'Sales',               keys: ['create_sales','edit_sales','delete_sales','create_quotations','manage_customers'] },
   { label: 'Products & stock',    keys: ['create_products','edit_products','delete_products','manage_inventory'] },
   { label: 'Suppliers & buying',  keys: ['manage_suppliers','manage_purchases'] },
-  { label: 'Money',               keys: ['view_financial','view_cost_profit','view_salaries','view_reports','export_reports','manage_expenses','manage_payroll','approve_transactions'] },
+  { label: 'Money',               keys: ['view_financial','view_cost_profit','view_salaries','view_reports','export_reports','manage_expenses','manage_payroll','daily_closing','approve_transactions'] },
   { label: 'System',              keys: ['access_ai','access_settings','backup_database','view_audit_logs','manage_users','manage_branches'] },
 ];
 
 // Which pages a team member may open. A page listed here needs ANY ONE of its
-// permissions; pages not listed (dashboard, sales, products, closing, settings,
+// permissions; pages not listed (dashboard, sales, products, settings,
 // support, more) are open to everyone signed in.
 var PAGE_ACCESS = {
   customers:  ['manage_customers','create_sales','edit_sales'],
@@ -67,6 +68,7 @@ var PAGE_ACCESS = {
   finance:    ['view_financial'],
   cash:       ['view_financial','manage_expenses'],
   reports:    ['view_reports','view_financial'],
+  closing:    ['daily_closing'],
   ai:         ['access_ai'],
   usermgmt:   ['manage_users','manage_roles','view_audit_logs'],
   billing:    ['manage_businesses'],
@@ -76,7 +78,7 @@ var PAGE_ACCESS = {
    ROLE DEFINITIONS
 ═══════════════════════════════════════════════════════════ */
 // The database checks these too (public.my_perm in
-// supabase/migrations/20261215090000_product_permissions.sql). Change both together.
+// supabase/migrations/20261228090000_daily_closing_permission.sql). Change both together.
 var ROLE_PRESETS = {
   primary_admin: {
     label: 'Primary Admin',
@@ -97,7 +99,7 @@ var ROLE_PRESETS = {
       manage_payroll:true, manage_users:true,
       view_reports:true, export_reports:true, view_financial:true,
       view_cost_profit:true, view_salaries:true,
-      manage_expenses:true, approve_transactions:true,
+      manage_expenses:true, approve_transactions:true, daily_closing:true,
       create_quotations:true, manage_purchases:true,
       access_settings:true, access_ai:true,
       manage_branches:true, view_audit_logs:true,
@@ -111,7 +113,7 @@ var ROLE_PRESETS = {
     permissions: {
       view_reports:true, export_reports:true, view_financial:true,
       view_cost_profit:true, view_salaries:true,
-      manage_expenses:true, manage_payroll:true,
+      manage_expenses:true, manage_payroll:true, daily_closing:true,
       create_quotations:true, access_ai:true,
     },
   },
@@ -134,7 +136,7 @@ var ROLE_PRESETS = {
     icon:  '💼',
     permissions: {
       create_sales:true, create_quotations:true,
-      manage_customers:true,
+      manage_customers:true, daily_closing:true,
     },
   },
   viewer: {

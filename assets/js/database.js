@@ -1070,7 +1070,7 @@ var DB = {
 
   // ── Daily closings (modules/closing/closing.js) ──────────────────────────
   // One saved record per date, id 'CL-YYYY-MM-DD'. status: 'closed' → 'approved'; 'open' = reopened by a manager.
-  // Once closed, only someone with "Approve Transactions" can change it (also enforced on the server).
+  // Once closed, only someone with "Approve Transactions & Reopen Closed Days" can change it (also enforced on the server).
   getClosings: function() { return (this.get('closings') || []).slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }); },
   getClosing: function(date) { return (this.get('closings') || []).find(function(c){ return c.date === date; }) || null; },
   saveClosing: function(c) {
