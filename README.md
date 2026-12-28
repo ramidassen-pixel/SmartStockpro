@@ -94,7 +94,7 @@ https://ramidassen-pixel.github.io/SmartStockpro/
 ### 👔 Team & Businesses
 - Email sign-up; the person who creates a business becomes its owner
 - Staff join an existing business and wait for the owner's approval
-- **Team & Access:** the owner picks a starting role for each member, then ticks or unticks individual permissions, including **See Cost Prices & Profit**, **See Salaries** and **Daily Closing**. Pages a member may not use are hidden, and the database enforces the same permissions, so they can't be worked around.
+- **Team & Access:** the owner picks a starting role for each member, then ticks or unticks individual permissions, including **See Cost Prices & Profit**, **See Salaries** and **Daily Closing**. Pages a member may not use are hidden, and the database enforces the same permissions, so they can't be worked around. **Switch user** (handing over the admin's own device) follows the same ticks for people with their own sign-in; settings, team, backup, billing, support and the AI assistant stay locked until the admin PIN is typed.
 - **Activity log:** every add, change and delete (sales, payments, expenses, salaries, cash, closings, products, customers, staff and more) is recorded by the database with who did it and what changed. Nobody, the owner included, can edit or delete the log; each line is fingerprinted to the one before it, so tampering shows.
 - One account can belong to more than one business
 

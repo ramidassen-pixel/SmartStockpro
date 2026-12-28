@@ -1,7 +1,8 @@
 /* === staffmode.js ===
    Staff mode: the owner hands this device to an employee without signing out.
-   - "Switch user" picks Salesperson or Data entry, and who is working.
-   - While it is on, Perms.can / Perms.canPage (rbac.js) answer for that section, not for the owner.
+   - "Switch user" picks who is working. Someone with their own sign-in gets what is ticked for them in
+     Team & Access (minus LOCKED_*); anyone else gets a section, Salesperson or Data entry.
+   - While it is on, Perms.can / Perms.canPage (rbac.js) answer for that person or section, not for the owner.
    - Only the admin PIN (made on this device) or the account password opens the admin side again.
    The choice is kept on this device, so a refresh or a second tab stays locked. The owner's sign-in is
    still in the browser: this stops normal use of the app, not someone skilled with browser tools.
@@ -21,6 +22,10 @@ var StaffMode = {
       perms: ['create_sales', 'manage_customers', 'create_products', 'edit_products', 'manage_inventory'],
     },
   },
+  // Stay with the admin whatever is ticked. The AI is here because it answers with the signed-in owner's access.
+  LOCKED_PERMS: ['access_settings', 'backup_database', 'manage_users', 'manage_roles', 'manage_businesses',
+    'manage_branches', 'transfer_ownership', 'view_audit_logs', 'access_ai'],
+  LOCKED_PAGES: ['settings', 'usermgmt', 'billing', 'superadmin', 'support', 'ai'],
   MAX_TRIES: 5,
   WAIT_MS: 60 * 1000,
   _role: 'sales',
@@ -41,15 +46,36 @@ var StaffMode = {
   },
 
   // ── Asked by the rest of the app ──────────────────────────────────────────
-  // The section in use ({ role, name, id }), or null when the admin side is open
+  // Who is using the device ({ role, name, id, access }), or null when the admin side is open.
+  // access ({ role, permissions }) is there for someone with their own sign-in; role is then 'access'
   current: function() {
     if (typeof Auth === 'undefined' || !Auth.currentUser) return null;
     var s = this._read('mode');
     if (!s) return null;
-    return this.ROLES[s.role] ? s : { role: 'sales', name: s.name || 'Staff', id: null };
+    return this.ROLES[s.role] || s.access ? s : { role: 'sales', name: s.name || 'Staff', id: null };
   },
   active: function() { return !!this.current(); },
-  def: function() { var s = this.current(); return s ? this.ROLES[s.role] : null; },
+  def: function() { var s = this.current(); return !s ? null : s.access ? this._accessDef(s.access) : this.ROLES[s.role]; },
+  // What a team member's own role and ticks allow here: never the locked parts, never more than the signed-in user has
+  _accessDef: function(a) {
+    var self = this, eff = Perms.effective(a.role, a.permissions);
+    var perms = Object.keys(eff).filter(function(k) { return eff[k] && self.LOCKED_PERMS.indexOf(k) < 0 && Perms.own(k); });
+    return {
+      label: Perms.getRoleInfo(a.role).label, home: 'dashboard', perms: perms,
+      pages: PAGES.filter(function(p) {
+        return self.LOCKED_PAGES.indexOf(p) < 0
+          && (!PAGE_ACCESS[p] || PAGE_ACCESS[p].some(function(k) { return perms.indexOf(k) >= 0; }));
+      }),
+    };
+  },
+  // Figures behind the privacy lock (privacy.js): shown only to a person whose ticks allow them
+  seesFigures: function() {
+    var s = this.current();
+    if (!s || !s.access) return false;
+    if (Router.current === 'salary') return Perms.can('view_salaries');
+    if (Router.current === 'dashboard') return Perms.can('view_cost_profit');
+    return Perms.can('view_reports') || Perms.can('view_financial');
+  },
   home: function() { var d = this.def(); return d ? d.home : 'dashboard'; },
   // Name to record on sales, stock movements and the activity log
   actor: function() {
@@ -70,16 +96,17 @@ var StaffMode = {
   // ── Top bar, menus and page ───────────────────────────────────────────────
   // Top-bar button, side menu and which bottom tabs show
   paint: function() {
-    var s = this.current(), btn = document.getElementById('staff-btn');
+    var s = this.current(), btn = document.getElementById('staff-btn'), label = s ? this.def().label : '';
     document.body.classList.toggle('staff-mode', !!s);
+    document.body.classList.toggle('staff-access', !!(s && s.access));   // this person has a dashboard
     if (btn) {
       btn.classList.toggle('hidden', !s && !this.canSwitch());
       btn.classList.toggle('on', !!s);
       btn.innerHTML = Icons.svg(s ? 'lock' : 'users', 18) + '<span>' + (s
-        ? '<b>' + Utils.esc(s.name) + '</b><i> · ' + this.ROLES[s.role].label + '</i>'
+        ? '<b>' + Utils.esc(s.name) + '</b><i> · ' + label + '</i>'
         : 'Switch user') + '</span>';
-      var tip = s ? 'Return to admin' : 'Switch to a salesperson or data entry section';
-      btn.title = tip; btn.setAttribute('aria-label', s ? s.name + ', ' + this.ROLES[s.role].label + '. ' + tip : tip);
+      var tip = s ? 'Return to admin' : 'Hand this device to an employee';
+      btn.title = tip; btn.setAttribute('aria-label', s ? s.name + ', ' + label + '. ' + tip : tip);
     }
     if (typeof Sidebar !== 'undefined') { Sidebar.render(); Icons.hydrate(document.getElementById('sidebar')); }
   },
@@ -103,18 +130,20 @@ var StaffMode = {
     if (this.active() || !this.canSwitch()) return;
     this._newPin = !this._read('pin');
     this._role = 'sales';
+    this._fresh = DB._loadTeam();   // the newest ticks; start() waits for them
     var me = String(Auth.currentUser.name || '').trim().toLowerCase();
     var staff = DB.staffList().filter(function(x) { return x.name.toLowerCase() !== me; });
     Modal.open({
       title: 'Switch user', sub: 'Lock the admin side and hand over this device', barColor: 'var(--g)',
-      body: '<div class="fl">Section</div><div class="sm-roles" id="sm-roles"></div>'
-        + '<div class="fg"><label class="fl" for="sm-who">Who is working?</label>'
+      body: '<div class="fg"><label class="fl" for="sm-who">Who is working?</label>'
         + '<select class="fi" id="sm-who" onchange="StaffMode._who()">'
         + (staff.length ? '<option value="">Choose a name</option>' : '')
         + staff.map(function(x) { return '<option value="' + Utils.esc(x.id) + '">' + Utils.esc(x.name) + '</option>'; }).join('')
         + '<option value="*">Someone else…</option></select></div>'
         + '<div class="fg' + (staff.length ? ' hidden' : '') + '" id="sm-name-row"><label class="fl" for="sm-name">Employee\'s name</label>'
         + '<input class="fi" id="sm-name" maxlength="60" autocomplete="off" placeholder="Name"></div>'
+        + '<div id="sm-section"><div class="fl">Section</div><div class="sm-roles" id="sm-roles"></div></div>'
+        + '<p class="pv-hint hidden" id="sm-access" style="margin-bottom:10px"></p>'
         + '<div id="sm-pin-box"></div>'
         + '<div id="sm-err" class="form-err hidden" role="alert"></div>',
       footer: '<button class="btn-ghost" onclick="Modal.close()">Cancel</button>'
@@ -122,6 +151,18 @@ var StaffMode = {
     });
     this._paintRoles();
     this._paintPinBox();
+    this._paintAccess();
+    this._fresh.then(function() { StaffMode._paintAccess(); });
+  },
+  // Someone with their own sign-in has their own access, so there is no section to choose
+  _paintAccess: function() {
+    var box = document.getElementById('sm-access'), who = Utils.val('sm-who');
+    if (!box) return;
+    var u = DB.teamMember(who);
+    document.getElementById('sm-section').classList.toggle('hidden', !who || !!u);
+    box.classList.toggle('hidden', !u);
+    if (u) box.textContent = u.name + ' (' + Perms.getRoleInfo(u.role).label + ') can do what you ticked in Team & Access. '
+      + 'Settings, team, backup, billing, support and the AI assistant stay locked.';
   },
   _paintRoles: function() {
     var box = document.getElementById('sm-roles'), self = this;
@@ -136,6 +177,7 @@ var StaffMode = {
   _who: function() {
     var other = Utils.val('sm-who') === '*';
     document.getElementById('sm-name-row').classList.toggle('hidden', !other);
+    this._paintAccess();
     if (other) document.getElementById('sm-name').focus();
   },
   _paintPinBox: function() {
@@ -163,21 +205,34 @@ var StaffMode = {
 
   start: function() {
     if (this.active() || !this.canSwitch()) return;
-    var self = this, who = Utils.val('sm-who'), name = '', id = null;
+    if (this._starting) return;
+    var self = this, who = Utils.val('sm-who'), name = '', id = null, btn = document.getElementById('sm-go');
     if (who === '*') name = (Utils.val('sm-name') || '').trim();
     else {
       var st = DB.staffList().find(function(x) { return String(x.id) === who; });
       if (st) { name = st.name; id = st.id; }
     }
     if (!name) { this._err(who === '*' ? 'Type the employee\'s name.' : 'Choose who is working.'); return; }
-    var go = function() {
+    var lock = function() {
+      if (self.active() || (btn && !document.getElementById('sm-go'))) return;   // cancelled while waiting
+      if (id && !DB.staffList().some(function(x) { return x.id === id; })) { self._err(name + ' is no longer on your team.'); return; }
+      var u = id && DB.teamMember(id);
+      var mode = { role: u ? 'access' : self._role, name: name, id: id, at: new Date().toISOString() };
+      if (u) mode.access = { role: u.role, permissions: u.permissions || {} };
       if (!self._read('pin')) { self._err('This device couldn\'t save the PIN, so the admin side was not locked.'); return; }
-      AuditLog.record('STAFF_MODE_ON', 'Handed over to ' + name + ' (' + self.ROLES[self._role].label + ')');
-      if (!self._write('mode', { role: self._role, name: name, id: id, at: new Date().toISOString() })) {
+      AuditLog.record('STAFF_MODE_ON', 'Handed over to ' + name + ' (' + (u ? Perms.getRoleInfo(u.role).label : self.ROLES[self._role].label) + ')');
+      if (!self._write('mode', mode)) {
         self._err('This device\'s storage is full, so the admin side was not locked.'); return;
       }
       self._changed();
       Toast.show('Admin locked. ' + name + ' can work now', 'ok');
+    };
+    // Wait for the newest ticks, but not for long: without internet the ones saved on this device are used
+    var go = function() {
+      self._starting = true;
+      if (btn) btn.disabled = true;
+      var done = function() { self._starting = false; if (btn) btn.disabled = false; lock(); };
+      Promise.race([self._fresh || DB._loadTeam(), new Promise(function(r) { setTimeout(r, 4000); })]).then(done, done);
     };
     if (!this._newPin) { go(); return; }
     var a = Utils.val('sm-pin') || '', b = Utils.val('sm-pin2') || '';
@@ -206,7 +261,7 @@ var StaffMode = {
     this._exitMode = mode || (this._read('pin') ? 'pin' : 'password');
     var pin = this._exitMode === 'pin';
     Modal.open({
-      title: 'Return to admin', sub: s.name + ' · ' + this.ROLES[s.role].label, barColor: 'var(--g)',
+      title: 'Return to admin', sub: s.name + ' · ' + this.def().label, barColor: 'var(--g)',
       body: '<div class="pv-lock">' + Icons.svg('shield-lock', 30) + '</div>'
         + '<p class="pv-text">The admin side is locked. Only the owner or an admin can open it.</p>'
         + (pin ? this._field('sm-exit', 'Admin PIN', true, 'StaffMode.unlock()')

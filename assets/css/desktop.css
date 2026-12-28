@@ -284,7 +284,7 @@ html body { background:var(--bg); }
   .staff-btn { padding:0 10px; max-width:120px; }
   .staff-btn:not(.on) span, .staff-btn i { display:none; }
 }
-.staff-mode #notif-btn, .staff-mode #tb-avatar, .staff-mode #bn-dashboard { display:none; }
+.staff-mode #notif-btn, .staff-mode #tb-avatar, .staff-mode:not(.staff-access) #bn-dashboard { display:none; }
 .sm-roles { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:6px 0 14px; }
 .sm-role { display:flex; flex-direction:column; align-items:center; gap:5px; padding:14px 10px; border-radius:var(--r10); border:1.5px solid var(--bd2); background:var(--bg3); color:var(--t2); text-align:center; cursor:pointer; }
 .sm-role b { font-size:14px; color:var(--t1); }

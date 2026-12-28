@@ -31,7 +31,7 @@ var ClosingReport = {
   _signed: function(n) { var v = ClosingReport._r2(n); return (v > 0 ? '+' : v < 0 ? '−' : '') + Utils.cur(Math.abs(v), '$'); },
   _day: function() { return ClosingReport.date || Utils.today(); },
   _id: function(date) { return 'CL-' + date; },
-  _user: function() { var u = (typeof Auth !== 'undefined' && Auth.currentUser) || {}; return u.name || u.username || u.email || ''; },
+  _user: function() { if (StaffMode.active()) return StaffMode.actor(); var u = (typeof Auth !== 'undefined' && Auth.currentUser) || {}; return u.name || u.username || u.email || ''; },
   _canApprove: function() { return typeof Perms !== 'undefined' && Perms.can('approve_transactions'); },
   _fullDate: function(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); },
   _prevDay: function(d) { var t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() - 1); return t.toISOString().slice(0, 10); },

@@ -6,6 +6,7 @@ var Salary = {
   // Privacy lock (same as the dashboard and Sales): amounts on this page show $•••• until unlocked
   _money: function(val, cur) { return Privacy.masked() ? cur + Privacy.MASK : Utils.cur(val, cur); },
   _eye: function() {
+    if (StaffMode.active()) return '';
     var locked = Privacy.masked();
     return '<button class="pv-toggle'+(locked?'':' pv-on')+'" onclick="Privacy.toggle()" title="'+(locked?'Show figures':'Hide figures')+'" aria-label="'+(locked?'Show salary figures':'Hide salary figures')+'" aria-pressed="'+(!locked)+'">'
       + Icons.svg(locked?'eye-off':'eye',20) + '<span>'+(locked?'Show':'Hide')+'</span></button>';
@@ -938,7 +939,7 @@ var Salary = {
     var payMonthFull = new Date(payMonth+'-01').toLocaleDateString('en-US',{year:'numeric',month:'long'});
     var refCode      = 'SS-'+e.id.slice(-4).toUpperCase()+'-'+payMonth;
     var user         = Auth.currentUser || {};
-    var preparedBy   = user.name || user.username || '';
+    var preparedBy   = StaffMode.actor() || user.username || '';
 
     // Loans / credits
     var allLoans    = DB.get('employeeLoans') || [];

@@ -49,7 +49,7 @@ var MorePage = {
             : []
         ).concat(StaffMode.active()
           ? [{ icon:'lock', label:'Return to Admin', desc:'Needs the admin PIN', bg:'var(--gb)', action:'StaffMode.tap()' }]
-          : StaffMode.canSwitch() ? [{ icon:'users', label:'Switch User', desc:'Hand this device to a salesperson or data entry', bg:'var(--gb)', action:'StaffMode.tap()', badge:'NEW' }] : []
+          : StaffMode.canSwitch() ? [{ icon:'users', label:'Switch User', desc:'Hand this device to an employee', bg:'var(--gb)', action:'StaffMode.tap()', badge:'NEW' }] : []
         ).concat([
           { icon:'settings', label:'Settings',           desc:'App configuration & profile',      bg:'var(--gb)',  action:"Router.go('settings')" },
           { icon:'bell', label:'Notifications',      desc:'Team activity, stock & salary alerts',            bg:'var(--erb)', admin:true, action:"Notifs.check();UI.toggleNotifPanel()" },

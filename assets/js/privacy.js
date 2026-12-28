@@ -15,7 +15,7 @@ var Privacy = {
   _awayAt: 0,
 
   masked: function() {
-    if (StaffMode.active()) return true;
+    if (StaffMode.active()) return !StaffMode.seesFigures();   // no unlocking here: their ticks decide
     return this.hidden && typeof Auth !== 'undefined' && !!Auth.currentUser;
   },
 

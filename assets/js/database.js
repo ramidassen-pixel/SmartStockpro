@@ -792,7 +792,7 @@ var DB = {
 
   // ── Employees ─────────────────────────────────────────────────────────────
   getEmployees: function() { return this.get('employees') || []; },
-  // Team members with their own sign-in ({ id, name }), kept on this device for offline use.
+  // Team members with their own sign-in ({ id, name, role, permissions }), kept on this device for offline use.
   // The server gives admins the whole team, and other people only their own row.
   _team: null,
   _teamKey: function() { return 'ssp_team_' + this._bizId; },
@@ -804,13 +804,26 @@ var DB = {
   // A failure keeps the last list; it never marks the sync as failed
   _loadTeam: function() {
     var self = this, biz = this._bizId;
-    return this._authGet(this._rest('platform_users') + '?select=id,name&status=eq.active&order=name&business_id=eq.' + encodeURIComponent(biz))
+    return this._authGet(this._rest('platform_users') + '?select=id,name,role,permissions&status=eq.active&order=name&business_id=eq.' + encodeURIComponent(biz))
       .then(function(r) { if (!r.ok) throw new Error('team'); return r.json(); })
       .then(function(rows) {
         if (!Array.isArray(rows) || biz !== self._bizId) return;
         self._team = { biz: biz, list: rows };
         Utils.storage.set(self._teamKey(), rows);
       }).catch(function() {});
+  },
+  // The team member behind a staffList id, or null when that person has no sign-in of their own.
+  // An employee record belongs to the sign-in with the same name (staffList shows them once).
+  teamMember: function(staffId) {
+    var id = String(staffId || ''), list = this.team(), name = '';
+    if (id.indexOf('user:') === 0) list = list.filter(function(u){ return 'user:' + u.id === id; });
+    else {
+      var e = this.getEmployees().find(function(x){ return String(x.id) === id; });
+      name = String((e && e.name) || '').trim().toLowerCase();
+      if (!name) return null;
+      list = list.filter(function(u){ return String(u.name || '').trim().toLowerCase() === name; });
+    }
+    return list.length === 1 && list[0].role ? list[0] : null;
   },
   // People who can be chosen as "Sold by" on a sale: active employees and team members, plus the signed-in user
   staffList: function() {
