@@ -159,9 +159,16 @@ var Perms = {
   can: function(permKey) {
     var user = Auth.currentUser;
     if (!user) return false;
-    // Device handed to an employee: only what that section allows, whoever is signed in
+    // Device handed to an employee: only what that person or section may do, whoever is signed in
     var staff = StaffMode.def();
     if (staff) return staff.perms.indexOf(permKey) >= 0;
+    return Perms.own(permKey);
+  },
+
+  // The signed-in user's own permission, also while the device is handed to an employee
+  own: function(permKey) {
+    var user = Auth.currentUser;
+    if (!user) return false;
     if (user.role === 'primary_admin') return true;
     // Check custom permissions first
     if (user.permissions && user.permissions[permKey] !== undefined) {

@@ -31,7 +31,7 @@ var Dashboard = {
     // Without See Cost Prices & Profit the figures stay hidden and can't be shown.
     var locked = noProfit || (typeof Privacy !== 'undefined' && Privacy.masked());
     function privMoney(val) { return locked ? cur + '••••' : showMoney(val); }
-    var eyeBtn = (typeof Privacy !== 'undefined' && !noProfit)
+    var eyeBtn = (typeof Privacy !== 'undefined' && !noProfit && !StaffMode.active())
       ? '<button class="pv-toggle'+(locked?'':' pv-on')+'" onclick="Privacy.toggle()" title="'+(locked?'Show figures':'Hide figures')+'" aria-label="'+(locked?'Show today\'s figures':'Hide today\'s figures')+'" aria-pressed="'+(!locked)+'">'
         + Icons.svg(locked?'eye-off':'eye',20) + '<span>'+(locked?'Show':'Hide')+'</span></button>'
       : '';
@@ -83,7 +83,7 @@ var Dashboard = {
     // AREA 1 — GREETING (a light header, no card)
     // ════════════════════════════════════════════════════════════════════
     var greet       = hour<12?'Good morning':hour<17?'Good afternoon':'Good evening';
-    var displayName = user.name ? user.name.split(' ')[0] : (user.username||'');
+    var displayName = (StaffMode.actor() || user.username || '').split(' ')[0];
     var fullDate    = now.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
 
     var greetHtml = '<header class="dh">'
