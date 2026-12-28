@@ -9,4 +9,4 @@
       `guard_biz_cash_entries` (closing entries: `daily_closing` replaces `create_sales` / `edit_sales`).
 - [x] README line; bump CACHE in `sw.js`.
 - [x] Check: each role by default, tick on and off, an approver without the tick, upsert of an existing closing.
-- [ ] Release order: migration first, then the app.
+- [x] Release order: migration first (applied 2026-12-28), then the app.
