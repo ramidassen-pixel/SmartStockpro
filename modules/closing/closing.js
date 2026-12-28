@@ -588,6 +588,7 @@ var ClosingReport = {
   },
 
   closeDay: function() {
+    if (!Perms.need('daily_closing')) return;
     var R = ClosingReport, date = R._day();
     if (date > Utils.today()) { Toast.show('That day has not happened yet', 'err'); return; }
     var rec = DB.getClosing(date);
@@ -622,6 +623,7 @@ var ClosingReport = {
   },
 
   _doClose: function() {
+    if (!Perms.need('daily_closing')) { Modal.close(); return; }
     var R = ClosingReport, date = R._day(), id = R._id(date);
     var rec = DB.getClosing(date) || {};
     if (!R._editable(DB.getClosing(date))) { Modal.close(); return; }
@@ -661,6 +663,7 @@ var ClosingReport = {
   },
 
   approve: function() {
+    if (!Perms.need('daily_closing')) return;
     var R = ClosingReport;
     if (!R._canApprove()) { Toast.show('Only a manager can approve', 'err'); return; }
     Modal.open({
@@ -681,6 +684,7 @@ var ClosingReport = {
   },
 
   reopen: function() {
+    if (!Perms.need('daily_closing')) return;
     var R = ClosingReport;
     if (!R._canApprove()) { Toast.show('Only a manager can reopen a day', 'err'); return; }
     Modal.open({
