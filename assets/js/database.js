@@ -689,10 +689,10 @@ var DB = {
     var self = this, s = res.sale;
     var sales = this.get('sales'), i = sales.findIndex(function(x){ return x.id === s.id; });
     if (i > -1) sales[i] = s; else sales.unshift(s);
-    if (res.payment) {
-      var pays = this.get('payments');
-      if (!pays.some(function(x){ return x.id === res.payment.id; })) pays.unshift(res.payment);
-    }
+    var pays = this.get('payments');
+    (res.payments && res.payments.length ? res.payments : res.payment ? [res.payment] : []).forEach(function(p) {
+      if (!pays.some(function(x){ return x.id === p.id; })) pays.unshift(p);
+    });
     (res.products || []).forEach(function(p) {
       var prods = self.get('products'), j = prods.findIndex(function(x){ return x.id === p.id; });
       var rec = Object.assign({}, p.data, { id: p.id });
@@ -967,6 +967,24 @@ var DB = {
   },
   // The name to show for a method saved on a sale or payment
   methodName: function(name) { var m = this.payMethod(name); return m ? m.name : (name || 'Cash'); },
+  // A sale paid with more than one method keeps payParts: [{method, amount}], what was paid with each when it was made.
+  // Its `payment` is the first of them.
+  // How a sale's total was paid: [{method, amount}]. In a split sale, what was not paid counts as Credit.
+  salePays: function(s) {
+    var self = this, total = parseFloat(s.total) || 0;
+    if (!Array.isArray(s.payParts) || s.payParts.length < 2) return [{ method: this.methodName(s.payment), amount: total }];
+    var out = s.payParts.map(function(x) { return { method: self.methodName(x.method), amount: parseFloat(x.amount) || 0 }; });
+    var rest = Math.round((total - out.reduce(function(a, x) { return a + x.amount; }, 0)) * 100) / 100;
+    if (rest > 0.005) out.push({ method: 'Credit', amount: rest });
+    return out;
+  },
+  // "Cash + Mobile Money", or with cur "Cash $60.00 + Mobile Money $40.00"
+  salePayment: function(s, cur) {
+    var self = this;
+    if (!Array.isArray(s.payParts) || s.payParts.length < 2) return this.methodName(s.payment);
+    return s.payParts.map(function(x) { return self.methodName(x.method) + (cur ? ' ' + Utils.cur(x.amount, cur) : ''); })
+      .filter(function(x, i, a) { return cur || a.indexOf(x) === i; }).join(' + ');
+  },
   // Like _acc, for money received from customers. Only sales use the added methods: supplier and
   // salary payments have their own fixed list, and must not move when a method is added.
   _saleAcc: function(rec, method) {
@@ -1210,7 +1228,7 @@ var DB = {
   // ── Payments (partial sale payments) ─────────────────────────────────────
   getPayments: function() { return this.get('payments') || []; },
   addPayment: function(p) {
-    p.id = Utils.uid('PAY'); p.paidAt = new Date().toISOString();
+    p.id = Utils.uid('PAY'); p.paidAt = p.paidAt || new Date().toISOString();
     var arr = this.get('payments'); arr.unshift(p); this.save();
     this._push('biz_payments', p.id, p);
     return p;
