@@ -8,6 +8,7 @@
      money paid later on an invoice is a "Debt payment" and counts on the day it was received
    - what an invoice says was paid but has no payment record (most older sales) counts under the invoice's method
    - Credit is what is still owed on the invoices of the period
+   - a sale can be paid with several methods at once: one "Initial payment" for each (part = 1, 2, …)
    Payment record fields: account (id of a cash account), payRef (transaction number). An old sale
    without a payment record keeps both on the sale itself. */
 var SalesMethods = {
@@ -184,7 +185,7 @@ var SalesMethods = {
     var box = Utils.get(p + '-payx'), me = Utils.get(p + '-method'); if (!box || !me) return;
     var type = this.typeOf(me.value), own = DB.payMethod(me.value), show = type === 'momo' || type === 'bank' || !!(own && own.ref);
     // An added method always goes to its own account; a payment being edited stays where it was put
-    if (rec) this._keep = { p: p, type: type, account: rec.account || null };
+    if (rec) this._keep[p] = { type: type, account: rec.account || null };
     Utils.get(p + '-accbox').classList.toggle('hidden', !!own);
     box.classList.toggle('hidden', !show);
     if (rec) Utils.get(p + '-ref').value = rec.payRef || '';
@@ -196,12 +197,12 @@ var SalesMethods = {
     if (accs.some(function(a) { return a.id === want; })) sel.value = want;
     this.checkRef(p);
   },
-  _keep: null,
+  _keep: {},
   // What the form says, ready to save on a payment. Cash and Credit have neither.
   read: function(p) {
     var me = Utils.get(p + '-method'), type = this.typeOf(me && me.value), own = DB.payMethod(me && me.value);
     if (own) {
-      var k = this._keep, same = k && k.p === p && k.type === type && p === 's' && Sales._editId;
+      var k = this._keep[p], same = k && k.type === type && this._onSale(p) && Sales._editId;
       return { account: (same && k.account) || DB._saleAcc(null, own.name), payRef: (Utils.val(p + '-ref') || '').trim() };
     }
     if (type !== 'momo' && type !== 'bank') return { account: null, payRef: '' };
@@ -217,11 +218,87 @@ var SalesMethods = {
   },
   checkRef: function(p) {
     var el = Utils.get(p + '-payhint'); if (!el) return;
-    var used = this.refUsed(Utils.val(p + '-ref'), p === 's' ? Sales._editId : null);
+    var used = this.refUsed(Utils.val(p + '-ref'), this._onSale(p) ? Sales._editId : null);
     el.style.color = used ? 'var(--wa)' : 'var(--t3)';
     el.textContent = used
       ? '⚠ This transaction number is already on invoice ' + Sales.no(used) + ' (' + (used.customer || 'Walk-in') + '). Check it before saving.'
       : !DB.payMethod(Utils.val(p + '-method')) && Utils.get(p + '-acc').options.length < 2 ? 'To choose between providers (Orange Money, Lonestar, a second bank), add them on the Cash Accounts page.' : '';
+  },
+  _onSale: function(p) { return /^s\d*$/.test(p); },   // s, s2, s3 …
+
+  // ── SEVERAL METHODS ON ONE SALE ────────────────────────────────────────────
+  // The first payment is the form's own method and amount (prefix s); each one added has prefix s2, s3 …
+  // The payments made with a sale, in the order they were entered
+  initial: function(pays) {
+    return pays.filter(function(p) { return p.note === 'Initial payment'; })
+      .sort(function(a, b) { return (a.part || 1) - (b.part || 1); });
+  },
+  extras: function() { return [].map.call(document.querySelectorAll('#s-extra .pay-x'), function(el) { return el.dataset.p; }); },
+  // rec: a saved payment to show (editing a sale)
+  addPart: function(rec) {
+    var box = Utils.get('s-extra'), have = this.extras(); if (!box) return;
+    if (have.length >= 5) { Toast.show('You can use up to 6 payments on one sale', 'warn'); return; }
+    var n = 2; while (have.indexOf('s' + n) >= 0) n++;
+    var p = 's' + n, el = document.createElement('div');
+    delete this._keep[p];
+    el.className = 'pay-x'; el.dataset.p = p;
+    el.innerHTML = '<div class="pay-x-top"><b>Another payment</b><button type="button" onclick="SalesMethods.dropPart(\'' + p + '\')">✕ Remove</button></div>'
+      + '<div class="form-row" style="margin-bottom:10px">'
+      + '<div class="fg" style="margin:0"><label class="fl" for="' + p + '-method">Payment method</label><select class="fi" id="' + p + '-method" onchange="SalesMethods.sync(\'' + p + '\');Sales.updateTotals()">' + this.options() + '</select></div>'
+      + '<div class="fg" style="margin:0"><label class="fl" for="' + p + '-amt">Amount (USD)</label><input class="fi" id="' + p + '-amt" type="number" inputmode="decimal" min="0" step="0.01" oninput="Sales.updateTotals()" style="font-size:16px;font-weight:700;color:var(--ok)"></div>'
+      + '</div>' + this.fields(p);
+    // While editing, Amount Paid includes money received after the sale; with several methods it is only the first one
+    var first = Utils.get('s-amt-paid');
+    if (!rec && !have.length && first.value !== '') first.value = this._r2(Math.max(0, first.value - this.later())) || '';
+    box.appendChild(el);
+    if (rec) {
+      this.choose(p, rec.method); Utils.get(p + '-amt').value = rec.amount;
+    } else {
+      // Start with a method not used yet
+      var used = ['s'].concat(have).map(function(x) { return Utils.val(x + '-method'); });
+      var free = [].find.call(Utils.get(p + '-method').options, function(o) { return used.indexOf(o.value) < 0; });
+      if (free) Utils.get(p + '-method').value = free.value;
+    }
+    this.sync(p, rec);
+    if (!rec) { Sales.updateTotals(); Utils.get(p + '-amt').focus(); }
+  },
+  dropPart: function(p) {
+    var el = document.querySelector('#s-extra .pay-x[data-p="' + p + '"]'); if (el) el.remove();
+    var first = Utils.get('s-amt-paid');
+    if (!this.extras().length && first.value !== '') first.value = this._r2((parseFloat(first.value) || 0) + this.later());
+    Sales.updateTotals();
+  },
+  clearParts: function() { var box = Utils.get('s-extra'); if (box) box.innerHTML = ''; },
+  // Money received on the sale being edited after it was made
+  later: function() {
+    if (!Sales._editId) return 0;
+    return this._r2(DB.getPaymentsForSale(Sales._editId).reduce(function(a, p) { return a + (p.note === 'Initial payment' ? 0 : parseFloat(p.amount) || 0); }, 0));
+  },
+  // The payments on the form when more than one method is used, else null:
+  // {parts: [{method, amount, details}], paid (with later payments), rest (what a blank first amount means), err}
+  split: function(total) {
+    var self = this, ex = this.extras(), cur = DB.getSettings().currency || '$'; if (!ex.length) return null;
+    total = this._r2(total);
+    var later = this.later(), err = '', m1 = Utils.val('s-method') || 'Cash', str = (Utils.val('s-amt-paid') || '').trim();
+    var more = ex.map(function(p) {
+      var x = { method: Utils.val(p + '-method') || 'Cash', amount: self._r2(Utils.val(p + '-amt')), details: self.read(p) };
+      if (!(x.amount > 0) && !err) err = 'Enter the amount paid by ' + x.method + ', or remove it';
+      return x;
+    });
+    var sum = more.reduce(function(a, x) { return a + Math.max(0, x.amount); }, 0), rest = Math.max(0, this._r2(total - later - sum));
+    var one = str === '' ? (m1 === 'Credit' ? 0 : rest) : Math.max(0, this._r2(str));
+    if (m1 === 'Credit' && one > 0 && !err) err = 'Choose how the ' + Utils.cur(one, cur) + ' was paid (not Credit)';
+    var paid = this._r2(later + sum + one);
+    if (paid > total + 0.005 && !err) err = 'The payments add up to ' + Utils.cur(paid, cur) + ', more than the total of ' + Utils.cur(total, cur);
+    return { parts: [{ method: m1, amount: one, details: this.read('s') }].concat(more).filter(function(x) { return x.amount > 0; }),
+      paid: paid, later: later, rest: rest, err: err };
+  },
+  // Label and hint of the first amount: it means something else when there are several payments
+  label1: function(P) {
+    var l = Utils.get('s-amt-label'), i = Utils.get('s-amt-paid'), m = Utils.val('s-method') || 'Cash'; if (!l || !i) return;
+    l.textContent = !P ? 'Amount Paid (USD) — leave blank for full payment'
+      : m === 'Credit' ? 'Credit: leave blank, the rest is owed' : 'Amount paid by ' + m + ' (USD) — leave blank for the rest';
+    i.placeholder = P && m !== 'Credit' ? P.rest.toFixed(2) : '';
   },
   // "Mobile Money · Orange Money · Ref 123" for one payment
   label: function(rec, method) {

@@ -74,7 +74,7 @@ var AI = {
 
       // Payment methods
       var payMethods = {};
-      todaySales.forEach(function(s){ var m=DB.methodName(s.payment); payMethods[m]=(payMethods[m]||0)+(parseFloat(s.total)||0); });
+      todaySales.forEach(function(s){ DB.salePays(s).forEach(function(x){ payMethods[x.method]=(payMethods[x.method]||0)+x.amount; }); });
 
       // Top products today
       var prodMap = {};

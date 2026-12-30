@@ -527,9 +527,12 @@ var Sales = {
         + Sales._soldByField()
 
         // Amount paid — no zero placeholder
-        + '<div class="fg" style="margin-bottom:10px"><label class="fl">Amount Paid (USD) — leave blank for full payment</label>'
+        + '<div class="fg" style="margin-bottom:10px"><label class="fl" id="s-amt-label" for="s-amt-paid">Amount Paid (USD) — leave blank for full payment</label>'
         + '<input class="fi" id="s-amt-paid" type="number" placeholder="" min="0" step="0.01" '
         + 'oninput="Sales.updateTotals()" style="font-size:16px;font-weight:700;color:var(--ok)"></div>'
+        // Part cash, part Mobile Money …
+        + '<div id="s-extra"></div>'
+        + '<button type="button" class="pay-more" onclick="SalesMethods.addPart()">＋ Add another payment method</button>'
 
         // LRD Converter
         + '<div style="background:var(--inb);border:1px solid var(--inbd);border-radius:var(--r10);padding:12px;margin-bottom:10px">'
@@ -603,11 +606,14 @@ var Sales = {
     var dVal = s.discountValue != null ? s.discountValue : (s.discount || 0);
     set('s-disc-type', dType);
     set('s-disc', parseFloat(dVal) > 0 ? dVal : '');
-    SalesMethods.choose('s', s.payment);
-    SalesMethods.sync('s', DB.getPaymentsForSale(s.id).find(function(p){ return p.note === 'Initial payment'; }) || s);
+    var inits = SalesMethods.initial(DB.getPaymentsForSale(s.id)), parts = inits.filter(function(p){ return parseFloat(p.amount) > 0; });
+    var several = parts.length > 1;
+    SalesMethods.choose('s', several ? parts[0].method : s.payment);
+    SalesMethods.sync('s', parts[0] || inits[0] || s);
+    if (several) parts.slice(1).forEach(function(p){ SalesMethods.addPart(p); });
     this._setSeller(DB.soldBy(s));
     // Fully paid stays "full payment" (it follows the new total); otherwise show what was paid
-    set('s-amt-paid', s.status === 'Paid' ? '' : (parseFloat(s.amountPaid)||0));
+    set('s-amt-paid', s.status === 'Paid' ? '' : (parseFloat((several ? parts[0].amount : s.amountPaid))||0));
     set('s-notes', s.notes || '');
     this.renderCart();
   },
@@ -639,11 +645,14 @@ var Sales = {
 
     // Money: payments taken after the sale stay; the sale's own payment follows the change
     var pays   = DB.getPaymentsForSale(id);
-    var init   = pays.find(function(p){ return p.note === 'Initial payment'; }) || null;
-    var others = Math.round(pays.reduce(function(a,p){ return a + (p === init ? 0 : (parseFloat(p.amount)||0)); }, 0) * 100) / 100;
+    var inits  = SalesMethods.initial(pays), init = inits[0] || null;
+    var others = Math.round(pays.reduce(function(a,p){ return a + (inits.indexOf(p) >= 0 ? 0 : (parseFloat(p.amount)||0)); }, 0) * 100) / 100;
+    var split  = SalesMethods.split(total);
+    if (split && split.err) { Toast.show(split.err, 'err'); return; }
     var amtStr = (Utils.val('s-amt-paid')||'').trim();
     var details = SalesMethods.read('s');
     var paid   = amtStr === '' ? (method === 'Credit' ? others : total) : Math.max(0, parseFloat(amtStr)||0);
+    if (split) { method = split.parts[0].method; details = split.parts[0].details; paid = split.paid; }
     paid = Math.min(paid, total);
     var cur = DB.getSettings().currency || '$';
     if (paid < others - 0.005) {
@@ -684,11 +693,16 @@ var Sales = {
         note: label, customer: custName });
     });
 
-    // The payment made with the sale
-    if (init) {
-      DB.updatePayment(init.id, { amount: Math.round((paid - others) * 100) / 100, method: method, customerId: finalCustId || null,
-        account: details.account, payRef: details.payRef });
-    }
+    // The payments made with the sale: one for each method. One no longer used stays at 0 (deleting needs another permission)
+    var parts = split ? split.parts : [{ method: method, amount: Math.round((paid - others) * 100) / 100, details: details }];
+    var many = parts.length > 1, kept = !!init || many;
+    if (kept) parts.forEach(function(x, i){
+      var d = { amount: x.amount, method: x.method, customerId: finalCustId || null, account: x.details.account, payRef: x.details.payRef };
+      if (many || inits.length > 1) d.part = i + 1;
+      if (inits[i]) DB.updatePayment(inits[i].id, d);
+      else DB.addPayment(Object.assign({ saleId: id, note: 'Initial payment', invoiceRef: id, paidAt: init ? init.paidAt : undefined }, d));
+    });
+    inits.slice(parts.length).forEach(function(p){ DB.updatePayment(p.id, { amount: 0, payRef: '' }); });
 
     // Customer totals
     var oldT = parseFloat(old.total)||0;
@@ -703,10 +717,11 @@ var Sales = {
 
     var defLoc = DB.hasLocations() ? Sales._loc() : null, defMain = DB._isMain(defLoc);
     var who = StaffMode.actor() || 'Unknown';
-    DB.updateSale(id, Object.assign(init ? {} : details, {   // no payment record: the sale keeps the payment details
+    DB.updateSale(id, Object.assign(kept ? {} : details, {   // no payment record: the sale keeps the payment details
       invoiceNo: invNo || old.invoiceNo, customer: custName, customerId: finalCustId || null, customerPhone: custPhone,
       items: items, subtotal: sub, discount: Math.round(disc.pct*100)/100, discountType: disc.type, discountValue: disc.value,
       discountAmount: disc.amount, total: total, amountPaid: paid, balance: balance, payment: method, status: status,
+      payParts: many ? parts.map(function(x){ return { method: x.method, amount: x.amount }; }) : null,
       date: date, notes: Utils.val('s-notes') || '',
       soldBy: soldBy, soldById: soldBy ? ((DB.staffList().find(function(x){ return x.name === soldBy; }) || {}).id || null) : null,
       location: defMain ? null : defLoc, locationName: DB.locationName(defMain ? main : defLoc),
@@ -1139,20 +1154,25 @@ var Sales = {
     ReceiptScan.refresh();
     var totEl=Utils.get('s-totals');
     var cur=DB.getSettings().currency||'$';
-    if(!this.cart.length){ if(totEl) totEl.innerHTML=''; return; }
+    if(!this.cart.length){ if(totEl) totEl.innerHTML=''; SalesMethods.label1(SalesMethods.split(0)); return; }
     var sub     = this.cart.reduce(function(a,i){ return a+(parseFloat(i.price)||0)*(parseInt(i.qty)||0); },0);
     var _d      = this._formDisc(sub);
     this.discount = _d.pct;
     var discAmt = _d.amount;
     var total   = sub-discAmt;
-    var paidRaw = parseFloat(Utils.val('s-amt-paid')||0);
+    var P       = SalesMethods.split(total);   // paid with several methods
+    SalesMethods.label1(P);
+    var paidRaw = P ? P.paid : parseFloat(Utils.val('s-amt-paid')||0);
     var paid    = Math.min(paidRaw, total);
     var balance = Math.max(0, total-paid);
-    var method  = (Utils.get('s-method')||{value:'Cash'}).value||'Cash';
+    var method  = P && P.parts.length ? P.parts[0].method : (Utils.get('s-method')||{value:'Cash'}).value||'Cash';
+    if (P && balance <= 0.005) balance = 0;
     var status  = paid>0&&balance>0?'Partial':(paidRaw<=0&&method==='Credit')?'Credit':'Paid';
     var sc      = {Paid:'var(--ok)',Partial:'var(--wa)',Credit:'var(--er)'}[status];
     var showPartial = paidRaw>0 && balance>0;
-    var noteHtml = paidRaw>0 && method==='Credit'
+    var noteHtml = P
+      ? (P.err ? '<div role="alert" style="font-size:11px;color:var(--er);margin-top:8px;font-weight:600;line-height:1.4">⚠ '+Utils.esc(P.err)+'</div>' : '')
+      : paidRaw>0 && method==='Credit'
       ? '<div style="font-size:11px;color:var(--wa);margin-top:8px;font-weight:600;line-height:1.4">⚠ Choose how the '+Utils.cur(paid,cur)+' was paid (Cash, Mobile Money or another method). The rest is still recorded as owed.</div>'
       : paidRaw<=0 && method!=='Credit'
       ? '<div style="font-size:11px;color:var(--ok);margin-top:8px;font-weight:600">✓ Full payment assumed on save</div>' : '';
@@ -1163,9 +1183,11 @@ var Sales = {
     var discHtml = discAmt>0
       ? '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--bd)"><span style="font-size:13px;color:var(--t2)">Subtotal</span><span style="font-size:13px;font-weight:600;font-family:var(--fm)">'+Utils.cur(sub,cur)+'</span></div>'
         + '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--bd)"><span style="font-size:13px;color:var(--er)">'+(_d.type==='amount'?'Discount':'Discount ('+_d.value+'%)')+'</span><span style="font-size:13px;font-weight:600;color:var(--er);font-family:var(--fm)">−'+Utils.cur(discAmt,cur)+'</span></div>' : '';
-    var paidHtml = showPartial
+    var row = function(l, v){ return '<div style="display:flex;justify-content:space-between;padding:5px 0"><span style="font-size:13px;color:var(--t2)">'+Utils.esc(l)+'</span><span style="font-size:13px;font-weight:600;font-family:var(--fm)">'+Utils.cur(v,cur)+'</span></div>'; };
+    var partsHtml = !P ? '' : P.parts.map(function(x){ return row(x.method, x.amount); }).join('') + (P.later ? row('Received after the sale', P.later) : '');
+    var paidHtml = partsHtml + (showPartial
       ? '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd)"><span style="font-size:13px;color:var(--ok);font-weight:600">✓ Amount Paid</span><span style="font-size:14px;font-weight:700;color:var(--ok);font-family:var(--fm)">'+Utils.cur(paidRaw,cur)+'</span></div>'
-        + '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd)"><span style="font-size:13px;color:var(--wa);font-weight:600">⏳ Balance Due</span><span style="font-size:14px;font-weight:700;color:var(--wa);font-family:var(--fm)">'+Utils.cur(balance,cur)+'</span></div>' : '';
+        + '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd)"><span style="font-size:13px;color:var(--wa);font-weight:600">⏳ Balance Due</span><span style="font-size:14px;font-weight:700;color:var(--wa);font-family:var(--fm)">'+Utils.cur(balance,cur)+'</span></div>' : '');
     var rate    = parseFloat(DB.getSettings().lrdRate)||0;
     var lrdHtml = rate ? '<div style="text-align:right;margin-top:-4px;margin-bottom:6px"><span style="font-size:12px;color:var(--t3);font-family:var(--fm)">≈ L$'+(total*rate).toLocaleString(undefined,{maximumFractionDigits:0})+'</span></div>' : '';
     if(totEl) totEl.innerHTML = '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r12);padding:14px;margin-bottom:14px">'
@@ -1204,12 +1226,15 @@ var Sales = {
     var discAmt  = disc.amount;
     this.discount = disc.pct;
     var total    = sub-discAmt;
+    var split    = SalesMethods.split(total);
+    if (split && split.err) { Toast.show(split.err, 'err'); return; }
     var invNo    = (Utils.val('s-inv-no')||'').trim();
     if (invNo && DB.getSales().some(function(x){ return (x.invoiceNo||'') === invNo; })) {
       Toast.show('Invoice No. '+invNo+' is already used — change it to save', 'err'); return;
     }
     var custPhone = (Utils.val('s-cust-phone')||'').trim();
     var _amtStr  = Utils.val('s-amt-paid').trim();
+    if (split) { method = split.parts[0].method; _amtStr = split.paid >= total - 0.005 ? '' : String(split.paid); }
     var soldBy   = (Utils.val('s-sold-by')||'').trim();
 
     var finalCustId = custId;
@@ -1232,7 +1257,8 @@ var Sales = {
       scan: scanMeta || null,
       location: DB.hasLocations() ? Sales._loc() : null,
       soldBy: soldBy,
-      details: SalesMethods.read('s'),
+      details: split ? split.parts[0].details : SalesMethods.read('s'),
+      parts: split && split.parts.length > 1 ? split.parts : null,
     };
     if (!DB.needOpenDay(form.date)) return;
     var _isMainLoc = !form.location || form.location === DB.mainLocationId();
@@ -1246,6 +1272,8 @@ var Sales = {
         customer_phone: custPhone, items: form.items, discount_type: disc.type, discount_value: disc.value,
         payment_method: method, amount_paid: _amtStr === '' ? null : (parseFloat(_amtStr)||0), notes: form.notes,
         account: form.details.account || undefined, pay_ref: form.details.payRef || undefined,
+        payments: form.parts ? form.parts.map(function(x){ return { method: x.method, amount: x.amount,
+          account: x.details.account || undefined, pay_ref: x.details.payRef || undefined }; }) : undefined,
         created_by_name: StaffMode.actor() || 'Unknown',
         scan: form.scan || undefined,
         location: _isMainLoc ? null : form.location,
@@ -1400,6 +1428,7 @@ var Sales = {
       amountPaid:status==='Paid'?total:paid,
       balance:status==='Paid'?0:balance,
       payment:method, status:status,
+      payParts: form.parts ? form.parts.map(function(x){ return { method: x.method, amount: x.amount }; }) : undefined,
       date:form.date, notes:form.notes,
       createdBy: (Auth.currentUser && Auth.currentUser.id) || null,
       createdByName: StaffMode.actor() || 'Unknown',
@@ -1409,7 +1438,12 @@ var Sales = {
       location: form.location && form.location !== DB.mainLocationId() ? form.location : null,
       locationName: DB.locationName(form.location),
     });
-    if (paid>0 || status==='Paid') {
+    if (form.parts) {
+      form.parts.forEach(function(x, i){
+        DB.addPayment(Object.assign({ saleId:sale.id, customerId:form.custId||null, amount:x.amount, method:x.method,
+          note:'Initial payment', invoiceRef:sale.id, part:i+1 }, x.details));
+      });
+    } else if (paid>0 || status==='Paid') {
       DB.addPayment(Object.assign({ saleId:sale.id, customerId:form.custId||null,
         amount:status==='Paid'?total:paid, method:method,
         note:'Initial payment', invoiceRef:sale.id }, form.details));
@@ -1446,6 +1480,7 @@ var Sales = {
       var ih=Utils.get('s-inv-hint'); if(ih){ ih.textContent='Next number filled in automatically'; ih.style.color=''; }
       var p2=Utils.get('s-amt-paid'); if(p2) p2.value='';
       var rf=Utils.get('s-ref'); if(rf) rf.value='';
+      SalesMethods.clearParts();
       SalesMethods.sync('s');
       var nt=Utils.get('s-notes'); if(nt) nt.value='';
       this.renderCart();
@@ -1463,7 +1498,7 @@ var Sales = {
   // ── VIEW INVOICE + FULL PAYMENT HISTORY ───────────────────────────────────
   viewInvoice: function(id){
     var s=DB.getSales().find(function(x){ return x.id===id; }); if(!s) return;
-    var payments=DB.getPaymentsForSale(id);
+    var payments=DB.getPaymentsForSale(id).filter(function(p){ return parseFloat(p.amount) !== 0; });
     var settings=DB.getSettings();
     var cur=settings.currency||'$';
 
@@ -1500,7 +1535,7 @@ var Sales = {
       title:'Invoice '+Utils.esc(Sales.no(s)), sub:Utils.date(s.date), barColor:barColor,
       body: '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r10);padding:14px;margin-bottom:12px">'
           + '<div style="font-size:16px;font-weight:800;color:var(--t1);margin-bottom:3px">'+Utils.esc(s.customer||'Walk-in')+'</div>'
-          + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+Utils.esc(Sales.no(s))+' · '+Utils.date(s.date)+' · '+Utils.esc(DB.methodName(s.payment))+(s.customerPhone?' · '+Utils.esc(s.customerPhone):'')+'</div>'
+          + '<div style="font-size:11px;color:var(--t2);font-family:var(--fm)">'+Utils.esc(Sales.no(s))+' · '+Utils.date(s.date)+' · '+Utils.esc(DB.salePayment(s))+(s.customerPhone?' · '+Utils.esc(s.customerPhone):'')+'</div>'
           + ((DB.soldBy(s) || s.createdByName) ? '<div style="font-size:11px;color:var(--t3);margin-top:3px">'
               + (DB.soldBy(s) ? 'Sold by <b style="color:var(--t2)">'+Utils.esc(DB.soldBy(s))+'</b>' : '')
               + (s.createdByName && s.createdByName !== DB.soldBy(s) ? (DB.soldBy(s) ? ' · ' : '')+'Entered by '+Utils.esc(s.createdByName) : '')
@@ -1542,7 +1577,7 @@ var Sales = {
     var s=DB.getSales().find(function(x){ return x.id===id; }); if(!s) return;
     var cur=DB.getSettings().currency||'$';
     var bal=parseFloat(s.balance)||0;
-    var payments=DB.getPaymentsForSale(id);
+    var payments=DB.getPaymentsForSale(id).filter(function(p){ return parseFloat(p.amount) !== 0; });
 
     var histHtml = payments.length>0
       ? '<div style="background:var(--bg3);border:1px solid var(--bd2);border-radius:var(--r8);padding:10px;margin-bottom:12px">'
@@ -1699,7 +1734,7 @@ var Sales = {
     msg += '💰 *TOTAL: ' + Utils.cur(s.total,cur) + '*' + nl;
     msg += '✅ ' + (s.status||'Paid');
     if (parseFloat(s.balance)>0) msg += nl + '⚠️ Balance: ' + Utils.cur(s.balance,cur);
-    msg += nl + '💳 ' + DB.methodName(s.payment);
+    msg += nl + '💳 ' + DB.salePayment(s, cur);
     msg += nl + nl + 'Thank you! 🙏';
     if (bizPhone) msg += nl + '📞 ' + bizPhone;
 
@@ -1747,7 +1782,7 @@ var Sales = {
     var bizEmail = settings.bizEmail   || '';
     var bizLogo  = settings.bizLogo    || '';
     var now      = new Date();
-    var payments = DB.getPaymentsForSale(id);
+    var payments = DB.getPaymentsForSale(id).filter(function(p){ return parseFloat(p.amount) !== 0; });
 
     // Logo
     var logoHtml = bizLogo
@@ -1848,7 +1883,7 @@ var Sales = {
       +'<div class="doc-title">Invoice</div>'
       +'<div class="doc-num">'+Utils.esc(Sales.no(s))+'</div>'
       +'<div class="doc-num" style="font-size:11px;font-weight:400">Date: '+Utils.date(s.date)+'</div>'
-      +'<div class="doc-num" style="font-size:11px;font-weight:400">Payment: '+Utils.esc(DB.methodName(s.payment))+'</div>'
+      +'<div class="doc-num" style="font-size:11px;font-weight:400">Payment: '+Utils.esc(DB.salePayment(s))+'</div>'
       +'<div style="margin-top:8px"><span class="doc-status" style="color:'+statusColor+';border-color:'+statusColor+';">'+(s.status||'Paid').toUpperCase()+'</span></div>'
       +'</div></div>'
 
@@ -1865,7 +1900,7 @@ var Sales = {
       +'<h3>Invoice Details</h3>'
       +'<p>Invoice No: <strong>'+Utils.esc(Sales.no(s))+'</strong><br>'
       +'Date: <strong>'+Utils.date(s.date)+'</strong><br>'
-      +'Payment: <strong>'+Utils.esc(DB.methodName(s.payment))+'</strong><br>'
+      +'Payment: <strong>'+Utils.esc(DB.salePayment(s, cur))+'</strong><br>'
       +'Prepared by: <strong>'+Utils.esc(bizName)+'</strong><br>'
       +'Generated: '+now.toLocaleDateString()
       +'</p></div>'
@@ -1892,7 +1927,7 @@ var Sales = {
       +(discAmt>0 ? '<div class="totals-row"><span>'+Sales.discLabel(s)+'</span><span>−'+Utils.cur(discAmt,cur)+'</span></div>' : '')
       +'<div class="totals-row"><span>Subtotal</span><span>'+Utils.cur(total,cur)+'</span></div>'
       +'<div class="totals-row grand"><span>TOTAL</span><span>'+Utils.cur(total,cur)+'</span></div>'
-      +'<div class="paid-row"><span>Paid ('+Utils.esc(DB.methodName(s.payment))+')</span><span>'+Utils.cur(amtPaid,cur)+'</span></div>'
+      +'<div class="paid-row"><span>Paid ('+Utils.esc(DB.salePayment(s))+')</span><span>'+Utils.cur(amtPaid,cur)+'</span></div>'
       +(balance>0 ? '<div class="bal-row"><span>Balance Due</span><span>'+Utils.cur(balance,cur)+'</span></div>' : '')
       +'</div></div></div>'
 
@@ -1918,7 +1953,7 @@ var Sales = {
     var settings=DB.getSettings(); var cur=settings.currency||'$';
     var bizName=settings.bizName||'SmartStock Pro';
     var now=new Date();
-    var allPayments=DB.getPaymentsForSale(saleId);
+    var allPayments=DB.getPaymentsForSale(saleId).filter(function(p){ return parseFloat(p.amount) !== 0; });
     var thisPay=allPayments.find(function(p){ return p.id===paymentId; });
 
     var payHistRows=allPayments.map(function(p,i){
