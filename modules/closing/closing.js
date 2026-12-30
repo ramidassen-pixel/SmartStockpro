@@ -1,7 +1,7 @@
 /* === closing.js === */
 /* SmartStock Pro — Daily Closing (the cashier's end-of-day report)
    Same steps as the paper / Excel cashier report:
-     1. Sales of the day, by payment method          (from the Sales page)
+     1. Sales of the day, and the money received by payment method  (from the Sales page)
      2. Expenses of the day                          (from the Expenses page)
      3. Cash count of the box, US$ and L$            (typed by the cashier)
      4. Cash check:
@@ -137,6 +137,8 @@ var ClosingReport = {
     var by = {};
     sales.forEach(function(s){ DB.salePays(s).forEach(function(x){ by[x.method] = R._r2((by[x.method] || 0) + n(x.amount)); }); });
     f.byMethod = by;
+    f.received = R._received(date);
+    f.receivedTotal = R._r2(f.received.reduce(function(a, m){ return a + m.amount; }, 0));
     f.unpaid = R._r2(sales.reduce(function(a, s){ return a + Math.max(0, n(s.balance)); }, 0));
     f.unpaidCount = sales.filter(function(s){ return n(s.balance) > 0.005; }).length;
     f.missing = R._missingNos(sales);
@@ -196,6 +198,31 @@ var ClosingReport = {
 
     f.checks = R._checks(date, sales, f.missing);
     return f;
+  },
+
+  // Money received on a day under the method it was really paid with: [{key, name, atSale, debt, amount}].
+  // Same payments as the method cards on the Sales page; credit is not money received.
+  _received: function(date) {
+    var by = {};
+    SalesMethods.lines([date, date]).forEach(function(l){
+      var m = by[l.key] = by[l.key] || { atSale: 0, debt: 0 };
+      m[l.debt ? 'debt' : 'atSale'] += l.amount;
+    });
+    return SalesMethods.keys().filter(function(k){ return k !== 'credit' && (by[k] || SalesMethods.isOn(k)); }).map(function(k){
+      var m = by[k] || { atSale: 0, debt: 0 }, r2 = ClosingReport._r2;
+      return { key: k, name: SalesMethods.meta(k).name, atSale: r2(m.atSale), debt: r2(m.debt), amount: r2(m.atSale + m.debt) };
+    });
+  },
+  // Days closed before this was saved with the figures: work it out from the records
+  _withReceived: function(f, date) {
+    if (f.received) return f;
+    var list = ClosingReport._received(date);
+    return Object.assign({}, f, { received: list, receivedTotal: ClosingReport._r2(list.reduce(function(a, m){ return a + m.amount; }, 0)) });
+  },
+  // "Sales $60.00 + debt payments $40.00", only when debt payments are part of it
+  _receivedNote: function(m) {
+    if (!m.debt) return '';
+    return m.atSale ? 'Sales ' + ClosingReport._usd(m.atSale) + ' + debt payments ' + ClosingReport._usd(m.debt) : 'Debt payments';
   },
 
   // Things the cashier should look at before closing
@@ -267,7 +294,7 @@ var ClosingReport = {
     R._cur = inp;
     // A closed day shows the figures saved at closing; an open day shows live figures
     var live = R.compute(date, inp, R._id(date));
-    var f = (!editable && rec.figures) ? rec.figures : live;
+    var f = R._withReceived((!editable && rec.figures) ? rec.figures : live, date);
     R._f = f;
     var dis = editable ? '' : ' disabled';
     var floatLocked = editable && (!!R._fixedFloat || (!!inp.floatFrom && inp.floatFrom !== 'cash' && !R._canApprove()));
@@ -291,9 +318,15 @@ var ClosingReport = {
     // ── 1. SALES ─────────────────────────────────────────────────
     html += '<div class="sec"><div class="sec-title">1. Sales</div><div class="card card-body">'
       + R._row('Total sales', R._usd(f.totalSales), 'var(--g)', true)
-      + Object.keys(f.byMethod || {}).sort().map(function(m){ return R._row('&nbsp;&nbsp;' + Utils.esc(m), R._usd(f.byMethod[m])); }).join('')
       + R._row('Not paid yet (credit given today)', R._usd(f.unpaid) + (f.unpaidCount ? ' · ' + f.unpaidCount : ''), f.unpaid > 0 ? 'var(--wa)' : 'var(--t2)')
       + R._row('Invoices', String(f.salesCount))
+      + '</div>'
+      + '<div class="card card-body" style="margin-top:10px"><div style="font-size:13px;font-weight:800;color:var(--t1);margin-bottom:4px">Money received, by payment method</div>'
+      + f.received.map(function(m){
+          var note = R._receivedNote(m);
+          return R._row(Utils.esc(m.name) + (note ? '<div style="font-size:11px;color:var(--t3)">' + note + '</div>' : ''), R._usd(m.amount), m.amount ? 'var(--ok)' : 'var(--t3)');
+        }).join('')
+      + R._row('Total received', R._usd(f.receivedTotal), 'var(--g)', true)
       + '</div>'
       + R._invoiceTable(f)
       + '</div>';
@@ -743,7 +776,7 @@ var ClosingReport = {
   print: function() {
     var R = ClosingReport, date = R._day(), rec = DB.getClosing(date);
     var inp = R._editable(rec) ? R._readInputs() : R._inputsFrom(rec);
-    var f = (!R._editable(rec) && rec.figures) ? rec.figures : R.compute(date, inp, R._id(date));
+    var f = R._withReceived((!R._editable(rec) && rec.figures) ? rec.figures : R.compute(date, inp, R._id(date)), date);
     if (!f.invoices) f.invoices = R._invoiceList(DB.getSales().filter(function(s){ return s.date === date; }), f.missing || []);
     var s = DB.getSettings(), bizName = s.bizName || 'SmartStock Pro', n = R._num, E = Utils.esc;
     var d = new Date(date + 'T12:00:00');
@@ -765,9 +798,11 @@ var ClosingReport = {
     }).join('') || '<tr><td colspan="6" class="empty">No invoices this day</td></tr>';
 
     // Payment totals
-    var methods = Object.keys(f.byMethod || {}).sort();
-    var payRows = methods.map(function(m){ return '<tr><td>' + E(m) + '</td><td class="r">' + money(f.byMethod[m]) + '</td></tr>'; }).join('')
-      + (f.unpaid > 0 ? '<tr class="owe"><td>Not paid yet</td><td class="r">' + money(f.unpaid) + '</td></tr>' : '');
+    var payRows = f.received.map(function(m){
+      var note = R._receivedNote(m);
+      return '<tr><td>' + E(m.name) + (note ? '<span class="sub">' + note + '</span>' : '') + '</td><td class="r">' + money(m.amount) + '</td></tr>';
+    }).join('');
+    var owedRow = (f.unpaid > 0 ? '<tr class="owe"><td>Not paid yet</td><td class="r">' + money(f.unpaid) + '</td></tr>' : '');
 
     // 2. Expenses
     var expRows = (f.expenses || []).map(function(e){
@@ -878,8 +913,8 @@ var ClosingReport = {
       + '<tr class="sum"><td></td><td colspan="2">Total sales</td><td class="r">' + money(f.totalSales) + '</td><td colspan="2"></td></tr>'
       + '</tbody></table></div>'
       + '</div><div class="side">'
-      + '<div class="box"><h2>Paid by</h2><table><tbody>' + payRows
-      + '<tr class="sum"><td>Total</td><td class="r">' + money(f.totalSales) + '</td></tr></tbody></table></div>'
+      + '<div class="box"><h2>Money received</h2><table><tbody>' + payRows
+      + '<tr class="sum"><td>Total received</td><td class="r">' + money(f.receivedTotal) + '</td></tr>' + owedRow + '</tbody></table></div>'
       + '<div class="box"><h2><span class="num">2</span>Expenses</h2><table><tbody>' + expRows
       + '<tr class="sum"><td>Total</td><td class="r">' + money(f.expensesTotal) + '</td></tr></tbody></table></div>'
       + '<div class="box"><h2><span class="num">3</span>Cash count</h2>' + countTable('usd') + countTable('lrd')
